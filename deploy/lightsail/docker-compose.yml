@@ -1,0 +1,52 @@
+# AWS Lightsail deployment: the app plus Caddy as an HTTPS reverse proxy
+# (automatic Let's Encrypt certificates — browsers only allow camera access
+# over HTTPS). Saved photos live on the instance's own disk, no S3 needed.
+#
+# Managed by scripts/aws.ps1, which uploads the code to /opt/create-me/app,
+# writes /opt/create-me/app.env and runs:
+#   docker compose --env-file /opt/create-me/app.env \
+#     -f /opt/create-me/app/deploy/lightsail/docker-compose.yml up -d --build
+name: create-me
+
+services:
+  app:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    image: create-me:latest
+    restart: unless-stopped
+    env_file:
+      - /opt/create-me/app.env
+    environment:
+      - PORT=8080
+      - FORCE_HTTP=true
+      - DATA_DIR=/data
+      # Vertex AI credentials uploaded by aws.ps1 (service-account key or
+      # gcloud ADC file) — there's no GCP metadata server on AWS.
+      - GOOGLE_APPLICATION_CREDENTIALS=/gcp/credentials.json
+    volumes:
+      # Instance disk; owned by uid 1001 (the container's appuser).
+      - /opt/create-me/data:/data
+      - /opt/create-me/gcp-credentials.json:/gcp/credentials.json:ro
+    expose:
+      - "8080"
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - app
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      - SITE_ADDRESS=${SITE_ADDRESS:?SITE_ADDRESS must be set in /opt/create-me/app.env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+volumes:
+  caddy-data:
+  caddy-config:

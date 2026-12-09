@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, minimum-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+<title>CREATE ME</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+<link rel="stylesheet" href="/style.css" />
+</head>
+<body class="kiosk">
+  <!-- Invisible operator hotspot: 5 quick taps open the PIN pad (see app.js). -->
+  <div id="operator-hotspot" class="operator-hotspot" aria-hidden="true"></div>
+
+  <main id="app">
+
+    <!-- Standing instructions so the kiosk needs no operator. State is driven by showScreen(). -->
+    <nav id="progress-bar" class="progress-bar" aria-label="Steps" hidden>
+      <ol class="progress-steps">
+        <li class="progress-step" data-step="camera">
+          <span class="progress-num">1</span>
+          <span class="progress-text">
+            <span class="progress-label">Take Photo</span>
+            <span class="progress-hint">Face the camera and tap Take Photo.</span>
+          </span>
+        </li>
+        <li class="progress-step" data-step="prompt">
+          <span class="progress-num">2</span>
+          <span class="progress-text">
+            <span class="progress-label">Describe</span>
+            <span class="progress-hint">Type or say the look you want — or leave it blank.</span>
+          </span>
+        </li>
+        <li class="progress-step" data-step="loading">
+          <span class="progress-num">3</span>
+          <span class="progress-text">
+            <span class="progress-label">Generate</span>
+            <span class="progress-hint">Wait a few seconds for your AI portrait.</span>
+          </span>
+        </li>
+        <li class="progress-step" data-step="result">
+          <span class="progress-num">4</span>
+          <span class="progress-text">
+            <span class="progress-label">Save &amp; Scan</span>
+            <span class="progress-hint">Tap Save, then scan the QR code on the big screen.</span>
+          </span>
+        </li>
+      </ol>
+    </nav>
+
+    <!-- Screen 0: Session Code Login -->
+    <section id="screen-session-code" class="screen active">
+      <header class="app-header">
+        <h1>CREATE ME</h1>
+        <p class="tagline">Enter your session code to begin.</p>
+      </header>
+      <div class="session-code-form">
+        <input id="session-code-input" type="password" placeholder="Session Code" maxlength="100" />
+        <button id="btn-session-code-submit" class="btn btn-primary">Enter</button>
+      </div>
+      <p id="session-code-error" class="error-text" hidden></p>
+    </section>
+
+    <!-- Screen 0b: Attract / welcome. The kiosk's idle home screen. -->
+    <section id="screen-attract" class="screen" aria-label="Welcome">
+      <header class="app-header">
+        <h1>CREATE ME</h1>
+        <p class="tagline">Your AI portrait in seconds &mdash; free, fun and yours to keep.</p>
+      </header>
+      <div id="attract-stage" class="preview-wrap attract-stage">
+        <img id="attract-slide-a" class="attract-slide" alt="" />
+        <img id="attract-slide-b" class="attract-slide" alt="" />
+        <div class="attract-placeholder" aria-hidden="true">📸 ✨</div>
+        <img class="photo-frame attract-frame" data-session-asset="photo-frame" alt="" hidden />
+        <span id="attract-caption" class="attract-caption" hidden></span>
+      </div>
+      <button id="btn-attract-start" class="btn btn-primary btn-xl attract-cta">Tap to start</button>
+      <p class="attract-steps">Take a selfie &middot; pick a style &middot; scan to keep it</p>
+    </section>
+
+    <!-- Screen 1: Camera -->
+    <section id="screen-camera" class="screen">
+      <header class="app-header">
+        <h1>CREATE ME</h1>
+        <p class="tagline">Snap a photo, describe your look, get an AI-generated portrait.</p>
+      </header>
+      <div class="video-wrap">
+        <video id="video" autoplay playsinline muted></video>
+        <img class="photo-frame" data-session-asset="photo-frame" alt="" hidden />
+        <div id="countdown-overlay" class="countdown-overlay" hidden aria-live="assertive">
+          <span id="countdown-number" class="countdown-number"></span>
+        </div>
+        <div id="camera-flash" class="camera-flash" aria-hidden="true"></div>
+      </div>
+      <div class="controls">
+        <button id="btn-take-photo" class="btn btn-primary">Take Photo</button>
+      </div>
+      <p id="camera-error" class="error-text" hidden></p>
+    </section>
+
+    <!-- Screen 2: Review photo + prompt -->
+    <section id="screen-prompt" class="screen">
+      <header class="app-header app-header--compact">
+        <h1>CREATE ME</h1>
+      </header>
+      <div class="preview-wrap">
+        <img id="captured-photo" alt="Captured photo" />
+        <img class="photo-frame" data-session-asset="photo-frame" alt="" hidden />
+      </div>
+      <div id="preset-section" class="preset-section" hidden>
+        <p class="preset-title">Pick a style</p>
+        <div id="preset-chips" class="preset-chips" role="radiogroup" aria-label="Style presets"></div>
+      </div>
+      <label for="prompt-input" id="prompt-label">Describe how you want your image to look (optional):</label>
+      <div class="prompt-input-wrap">
+        <textarea id="prompt-input" maxlength="500"
+          placeholder="e.g. Make me a man with a long beard, steampunk background"></textarea>
+        <button id="btn-mic" class="btn btn-mic" aria-label="Speak your prompt" title="Speak your prompt" hidden>
+          🎤
+        </button>
+      </div>
+      <p id="prompt-hint" class="hint-text">Leave blank to keep your original photo, or describe the desired look only. <span id="prompt-count">0</span>/<span id="prompt-max">500</span></p>
+      <div class="controls">
+        <button id="btn-retake" class="btn btn-secondary">Retake</button>
+        <button id="btn-generate" class="btn btn-primary">Continue</button>
+      </div>
+      <p id="prompt-error" class="error-text" hidden></p>
+    </section>
+
+    <!-- Screen 3: Loading -->
+    <section id="screen-loading" class="screen">
+      <header class="app-header app-header--compact">
+        <h1>CREATE ME</h1>
+      </header>
+      <div class="spinner" aria-label="Generating"></div>
+      <p>Generating your image&hellip; this can take up to 15 seconds.</p>
+    </section>
+
+    <!-- Screen 4: Result -->
+    <section id="screen-result" class="screen">
+      <header class="app-header app-header--compact">
+        <h1>CREATE ME</h1>
+      </header>
+      <div id="result-stage" class="preview-wrap">
+        <div id="result-stack" class="result-stack">
+          <img id="result-photo" alt="Generated photo" />
+          <img id="result-before" class="result-before" alt="" aria-hidden="true" hidden />
+          <div id="compare-handle" class="compare-handle" hidden aria-hidden="true">
+            <span class="compare-grip">&lsaquo;&rsaquo;</span>
+          </div>
+        </div>
+        <img class="photo-frame" data-session-asset="photo-frame" alt="" hidden />
+        <img class="preview-watermark" data-session-asset="watermark" alt="" hidden />
+      </div>
+      <div id="result-extras" class="result-extras" hidden>
+        <p id="result-extras-hint" class="result-extras-hint"></p>
+        <div id="variant-picker" class="variant-picker" role="radiogroup" aria-label="Pick your favourite"></div>
+      </div>
+      <div class="controls">
+        <button id="btn-regenerate" class="btn btn-secondary">Back</button>
+        <button id="btn-start-over" class="btn btn-secondary">Cancel</button>
+        <button id="btn-save" class="btn btn-primary">Save</button>
+      </div>
+      <p id="save-error" class="error-text" hidden></p>
+    </section>
+
+    <!-- Screen 5: Error -->
+    <section id="screen-error" class="screen">
+      <header class="app-header app-header--compact">
+        <h1>CREATE ME</h1>
+      </header>
+      <p class="error-text" id="fatal-error-text">Something went wrong.</p>
+      <div class="controls">
+        <button id="btn-error-back" class="btn btn-primary">Back to Edit</button>
+        <button id="btn-error-start-over" class="btn btn-secondary">Start Over</button>
+      </div>
+    </section>
+  </main>
+
+  <!-- Save confirmation modal: shows a QR code linking to the saved photo -->
+  <div id="save-modal" class="modal-overlay" hidden>
+    <div class="modal-box">
+      <h2>Photo Saved</h2>
+      <p>Scan this code with your phone to view or download your photo.</p>
+      <div id="save-qr" class="save-qr"></div>
+      <p id="save-link" class="save-link"></p>
+      <p class="save-screen-hint">
+        No rush — your photo is also on the big screen. Find it there and scan its QR code.
+      </p>
+      <p id="save-countdown" class="hint-text" hidden></p>
+      <div class="controls">
+        <button id="btn-save-modal-close" class="btn btn-primary">Done</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Shown shortly before the idle reset so a slow attendee isn't wiped mid-thought. -->
+  <div id="still-there-modal" class="modal-overlay" hidden>
+    <div class="modal-box">
+      <h2>Still there?</h2>
+      <p>Starting over for the next person in <strong id="still-there-seconds">15</strong>s.</p>
+      <div class="controls">
+        <button id="btn-still-here" class="btn btn-primary">I'm still here</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Operator PIN pad, opened by the hidden hotspot. -->
+  <div id="pin-modal" class="modal-overlay modal-overlay--operator" hidden>
+    <div class="modal-box">
+      <h2>Operator</h2>
+      <div id="pin-display" class="pin-display" aria-label="PIN"></div>
+      <div id="pin-pad" class="pin-pad">
+        <button class="pin-key" data-key="1">1</button>
+        <button class="pin-key" data-key="2">2</button>
+        <button class="pin-key" data-key="3">3</button>
+        <button class="pin-key" data-key="4">4</button>
+        <button class="pin-key" data-key="5">5</button>
+        <button class="pin-key" data-key="6">6</button>
+        <button class="pin-key" data-key="7">7</button>
+        <button class="pin-key" data-key="8">8</button>
+        <button class="pin-key" data-key="9">9</button>
+        <button class="pin-key pin-key--muted" data-key="back" aria-label="Delete">&#9003;</button>
+        <button class="pin-key" data-key="0">0</button>
+        <button class="pin-key pin-key--ok" data-key="ok">OK</button>
+      </div>
+      <p id="pin-error" class="error-text" hidden></p>
+      <div class="controls">
+        <button id="btn-pin-cancel" class="btn btn-secondary">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Operator menu, shown after a correct PIN. -->
+  <div id="admin-modal" class="modal-overlay modal-overlay--operator" hidden>
+    <div class="modal-box">
+      <h2>Operator menu</h2>
+      <div class="admin-actions">
+        <button id="btn-admin-change-session" class="btn btn-secondary">Change session</button>
+        <button id="btn-admin-fullscreen" class="btn btn-secondary">Enter fullscreen</button>
+        <button id="btn-admin-sound" class="btn btn-secondary">Sound: on</button>
+        <button id="btn-admin-reload" class="btn btn-secondary">Reload kiosk</button>
+        <button id="btn-admin-close" class="btn btn-primary">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <footer class="app-footer">powered by Olie Santos</footer>
+
+  <script src="/no-zoom.js"></script>
+  <script src="/kiosk.js"></script>
+  <script src="/vendor/qrcode.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

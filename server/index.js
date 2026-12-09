@@ -1,0 +1,496 @@
+'use strict';
+
+/**
+ * create-me — event photo booth server.
+ *
+ * Privacy design: this server keeps nothing by default.
+ *  - Request bodies (which contain image bytes) are never logged.
+ *  - The Gemini API key lives only in process env and is never sent to the browser.
+ *  - Images pass through memory for the lifetime of a single request only,
+ *    UNLESS an attendee explicitly taps "Save" — that photo is then written to
+ *    durable storage under DATA_DIR (see server/storage.js) and kept until an
+ *    operator clears the data directory / bucket.
+ */
+
+const express = require('express');
+const path = require('path');
+const crypto = require('crypto');
+const fs = require('fs');
+const http = require('http');
+const https = require('https');
+const helmet = require('helmet');
+const rateLimit = require('express-rate-limit');
+const { generateImage, isConfigured } = require('./gemini');
+const { validatePrompt, validateImage } = require('./guardrails');
+const storage = require('./storage');
+const { savePhoto, findPhoto, listPhotosForSession, setHidden, deletePhoto, UUID_PATTERN } = storage;
+const { attachRealtime, broadcastPhoto, broadcastPhotoUpdated, broadcastPhotoDeleted } = require('./realtime');
+const { configForSession, findPreset } = require('./kiosk-config');
+
+const app = express();
+const PORT = process.env.PORT || 3000;
+
+// Security headers. CSP is scoped to this app's own same-origin assets since
+// the frontend only ever talks to its own backend (Gemini calls happen
+// server-side), plus camera access which browsers gate separately via
+// Permissions Policy, not CSP. connect-src also allows same-origin WebSockets
+// for the operator portal's live gallery; browsers don't treat 'self' as
+// covering ws:/wss:, so those schemes are listed explicitly.
+app.use(
+  helmet({
+    contentSecurityPolicy: {
+      directives: {
+        defaultSrc: ["'self'"],
+        imgSrc: ["'self'", 'data:'],
+        scriptSrc: ["'self'"],
+        styleSrc: ["'self'"],
+        connectSrc: ["'self'", 'ws:', 'wss:'],
+        objectSrc: ["'none'"],
+        frameAncestors: ["'none'"],
+      },
+    },
+  })
+);
+app.disable('x-powered-by');
+app.set('trust proxy', 1);
+
+// Generated images (base64) can be a couple MB; allow a generous but bounded body size.
+const MAX_BODY_SIZE = '15mb';
+app.use(express.json({ limit: MAX_BODY_SIZE }));
+
+function makeRequestId() {
+  if (typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+app.use((req, res, next) => {
+  const incoming = typeof req.get('x-client-request-id') === 'string' ? req.get('x-client-request-id').trim() : '';
+  // Accept a simple client-provided id for correlation, otherwise issue one.
+  req.requestId = /^[A-Za-z0-9._:-]{8,80}$/.test(incoming) ? incoming : makeRequestId();
+  res.setHeader('x-request-id', req.requestId);
+  next();
+});
+
+// Basic request logging that deliberately excludes body content.
+app.use((req, res, next) => {
+  const start = Date.now();
+  res.on('finish', () => {
+    console.log(
+      `[${req.requestId}] ${req.method} ${req.path} -> ${res.statusCode} (${Date.now() - start}ms)`
+    );
+  });
+  next();
+});
+
+// Serve static files with no-cache for CSS/JS to ensure updates are fetched
+app.use((req, res, next) => {
+  if (req.path.match(/\.(css|js|html)$/i)) {
+    res.set('Cache-Control', 'no-cache, no-store, must-revalidate');
+  }
+  next();
+});
+app.use(express.static(path.join(__dirname, '..', 'public')));
+
+// Rate limiting: /api/generate calls a paid API, so cap it tightly per-IP to
+// contain both cost abuse and denial-of-service. A booth is normally used by
+// one attendee at a time, so this ceiling is generous for real use but
+// meaningfully blocks scripted abuse. Each request makes VARIANT_COUNT model
+// calls, so this caps model calls at 6 x VARIANT_COUNT per minute per IP.
+const generateLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 6,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many requests. Please wait a moment and try again.' },
+});
+
+// A looser global limiter as a backstop against blunt-force traffic floods.
+const globalLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 120,
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+app.use(globalLimiter);
+
+// Session code validation. Each valid code maps to an asset index, which selects the
+// branding assets served to the browser (`public/<index>-photo-frame.png` and
+// `public/<index>-watermark.png`). Assets that don't exist are simply skipped client-side.
+// A single well-known demo code so the app works out of the box. Always set
+// SESSION_CODES for a real deployment — anyone who knows "demo" can use it.
+const DEFAULT_SESSIONS = {
+  demo: 1,
+};
+
+// SESSION_CODES overrides the defaults: a list of `code:index` pairs separated by
+// commas or `|` (the `|` form is handy for tools like gcloud that treat commas as
+// their own delimiter). The index is optional and falls back to the entry's position
+// (1-based). Legacy SESSION_CODE (a single code) is still honoured when SESSION_CODES
+// is unset.
+function buildSessions() {
+  const raw = process.env.SESSION_CODES || process.env.SESSION_CODE;
+  if (!raw || !raw.trim()) return { ...DEFAULT_SESSIONS };
+
+  const sessions = {};
+  raw
+    .split(/[,|]/)
+    .map((entry) => entry.trim())
+    .filter(Boolean)
+    .forEach((entry, position) => {
+      const sep = entry.lastIndexOf(':');
+      const code = sep === -1 ? entry : entry.slice(0, sep).trim();
+      const rawIndex = sep === -1 ? '' : entry.slice(sep + 1).trim();
+      const parsedIndex = Number.parseInt(rawIndex, 10);
+      if (!code) return;
+      sessions[code] = Number.isInteger(parsedIndex) && parsedIndex > 0 ? parsedIndex : position + 1;
+    });
+
+  return Object.keys(sessions).length ? sessions : { ...DEFAULT_SESSIONS };
+}
+
+const SESSIONS = buildSessions();
+console.log(`session codes configured: ${Object.keys(SESSIONS).length}`);
+if (!(process.env.SESSION_CODES || process.env.SESSION_CODE || '').trim()) {
+  console.warn('SESSION_CODES is not set - using the built-in "demo" code. Set SESSION_CODES for real events.');
+}
+
+function resolveSession(req) {
+  const sessionCode = req.get('x-session-code') || (req.body && req.body.sessionCode);
+  const assetIndex = isValidSessionCode(sessionCode) ? SESSIONS[sessionCode] : undefined;
+  return { sessionCode, valid: assetIndex !== undefined, assetIndex };
+}
+
+// Own-property check only: a plain `SESSIONS[code]` lookup would also resolve
+// inherited Object.prototype keys ("constructor", "toString", ...) and let
+// them pass as valid session codes.
+function isValidSessionCode(sessionCode) {
+  return typeof sessionCode === 'string' && Object.prototype.hasOwnProperty.call(SESSIONS, sessionCode);
+}
+
+function sessionCodeMiddleware(req, res, next) {
+  const { valid, sessionCode } = resolveSession(req);
+  if (!valid) {
+    console.warn(`[${req.requestId}] session-code validation failed: received "${sessionCode || 'none'}"`);
+    return res.status(401).json({ error: 'Invalid or missing session code.' });
+  }
+  next();
+}
+
+// Validation endpoint for early feedback on session code
+app.post('/api/validate-session', (req, res) => {
+  const { valid, sessionCode, assetIndex } = resolveSession(req);
+  if (!valid) {
+    console.warn(`[${req.requestId}] session-code validation failed: received "${sessionCode || 'none'}"`);
+    return res.status(401).json({ error: 'Invalid or missing session code.' });
+  }
+  res.json({ ok: true, assetIndex });
+});
+
+// Presets and attract-screen samples for the caller's session (config/kiosk.json).
+app.get('/api/kiosk-config', sessionCodeMiddleware, (req, res) => {
+  const { assetIndex } = resolveSession(req);
+  const cfg = configForSession(assetIndex);
+  res.json({
+    attractShowsRecentPhotos: cfg.attractShowsRecentPhotos,
+    samples: cfg.samples,
+    presets: cfg.presets,
+    photoZoom: cfg.photoZoom,
+  });
+});
+
+// Operator PIN unlocks the kiosk's hidden admin sheet (change session, exit
+// fullscreen, ...). Without OPERATOR_PIN the admin sheet is disabled. Tight
+// limiter because a short numeric PIN is otherwise trivially brute-forced.
+const OPERATOR_PIN = (process.env.OPERATOR_PIN || '').trim();
+const operatorLimiter = rateLimit({
+  windowMs: 5 * 60 * 1000,
+  max: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many attempts. Please wait a few minutes.' },
+});
+
+function pinMatches(candidate) {
+  // Hash both sides so timingSafeEqual gets equal-length buffers and the
+  // comparison time doesn't leak the PIN's length either.
+  const a = crypto.createHash('sha256').update(String(candidate)).digest();
+  const b = crypto.createHash('sha256').update(OPERATOR_PIN).digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
+app.post('/api/operator/verify', operatorLimiter, (req, res) => {
+  if (!OPERATOR_PIN) {
+    return res.status(404).json({ error: 'Operator panel is disabled (OPERATOR_PIN is not set).' });
+  }
+  const pin = req.body && typeof req.body.pin === 'string' ? req.body.pin.trim() : '';
+  if (!pin || pin.length > 64 || !pinMatches(pin)) {
+    console.warn(`[${req.requestId}] operator:verify rejected`);
+    return res.status(401).json({ error: 'Incorrect PIN.' });
+  }
+  console.log(`[${req.requestId}] operator:verify ok`);
+  res.json({ ok: true });
+});
+
+// Each attendee gets this many images to pick from. Every generation request
+// therefore costs VARIANT_COUNT model calls — see the README cost estimate.
+const VARIANT_COUNT = 2;
+
+// Combines the (server-resolved) preset text with the attendee's free text.
+// Returns { ok, prompt } or { ok: false, error } like validatePrompt.
+function buildPrompt(assetIndex, presetId, freeText) {
+  let presetPrompt = '';
+  if (presetId !== undefined && presetId !== null && presetId !== '') {
+    const preset = findPreset(assetIndex, presetId);
+    if (!preset) return { ok: false, error: 'That style is not available. Please pick another one.' };
+    presetPrompt = preset.prompt;
+  }
+  const text = typeof freeText === 'string' ? freeText.trim() : '';
+  const combined = [presetPrompt, text].filter(Boolean).join('. ');
+  return validatePrompt(combined);
+}
+
+app.post('/api/generate', generateLimiter, sessionCodeMiddleware, async (req, res) => {
+  const opStart = Date.now();
+  try {
+    const { imageBase64, mimeType, prompt, presetId } = req.body || {};
+    const { assetIndex } = resolveSession(req);
+    const promptChars = typeof prompt === 'string' ? prompt.length : 0;
+    const imageBytesApprox = typeof imageBase64 === 'string' ? Math.floor((imageBase64.length * 3) / 4) : 0;
+
+    console.log(
+      `[${req.requestId}] generate:start mime=${String(mimeType || '').toLowerCase() || 'unknown'} promptChars=${promptChars} preset=${typeof presetId === 'string' && presetId ? 'yes' : 'no'} imageBytesApprox=${imageBytesApprox}`
+    );
+
+    const imageCheck = validateImage(mimeType, imageBase64);
+    if (!imageCheck.ok) {
+      console.warn(`[${req.requestId}] generate:reject image validation failed: ${imageCheck.error}`);
+      return res.status(400).json({ error: imageCheck.error });
+    }
+
+    const promptCheck = buildPrompt(assetIndex, presetId, prompt);
+    if (!promptCheck.ok) {
+      console.warn(`[${req.requestId}] generate:reject prompt validation failed: ${promptCheck.error}`);
+      return res.status(400).json({ error: promptCheck.error });
+    }
+
+    // Variants run in parallel so the attendee waits for the slowest one, not
+    // the sum. One failed variant (e.g. a safety block on just that sample)
+    // shouldn't cost the attendee the other, so only fail if all of them do.
+    const settled = await Promise.allSettled(
+      Array.from({ length: VARIANT_COUNT }, (_, i) =>
+        generateImage({
+          imageBase64,
+          mimeType: mimeType.toLowerCase(),
+          prompt: promptCheck.prompt,
+          requestId: `${req.requestId}#${i + 1}`,
+        })
+      )
+    );
+    const images = settled.filter((s) => s.status === 'fulfilled').map((s) => s.value);
+    if (!images.length) throw settled[0].reason;
+
+    const resultBytesApprox = images.reduce((sum, img) => sum + Math.floor((img.imageBase64.length * 3) / 4), 0);
+    console.log(
+      `[${req.requestId}] generate:success variants=${images.length}/${VARIANT_COUNT} imageBytesApprox=${resultBytesApprox} totalMs=${Date.now() - opStart}`
+    );
+
+    res.json({ images });
+  } catch (err) {
+    // Never log err.request/response bodies here — they may contain image data.
+    console.error(`[${req.requestId}] generate:failed`, err.message);
+    const status = err.statusCode || 502;
+    res.status(status).json({ error: err.publicMessage || 'Image generation failed. Please try again.' });
+  }
+});
+
+app.get('/api/health', async (req, res) => {
+  res.json({ ok: true, configured: await isConfigured() });
+});
+
+// Saving a photo is opt-in (attendee taps "Save") and rate-limited like
+// /api/generate. Storage is durable (see server/storage.js) and has no size
+// cap, so this limiter is what bounds how fast scripted abuse could fill the
+// data directory / bucket.
+const saveLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many requests. Please wait a moment and try again.' },
+});
+
+app.post('/api/photos', saveLimiter, sessionCodeMiddleware, async (req, res) => {
+  try {
+    const { imageBase64, mimeType } = req.body || {};
+    const { sessionCode } = resolveSession(req);
+
+    const imageCheck = validateImage(mimeType, imageBase64);
+    if (!imageCheck.ok) {
+      console.warn(`[${req.requestId}] save:reject image validation failed: ${imageCheck.error}`);
+      return res.status(400).json({ error: imageCheck.error });
+    }
+
+    const { id, createdAt } = await savePhoto({
+      imageBase64,
+      mimeType: mimeType.toLowerCase(),
+      sessionCode,
+    });
+    const host = req.get('host');
+    const url = `${req.protocol}://${host}/${id}`;
+    console.log(`[${req.requestId}] save:success id=${id}`);
+
+    // Push to any operator portals watching this session so their gallery
+    // updates without a manual refresh.
+    broadcastPhoto(sessionCode, { id, createdAt });
+
+    res.json({ id, url });
+  } catch (err) {
+    console.error(`[${req.requestId}] save:failed`, err.message);
+    res.status(500).json({ error: 'Could not save photo. Please try again.' });
+  }
+});
+
+// Operator portal: lists saved photos for the caller's session code.
+app.get('/api/photos', sessionCodeMiddleware, async (req, res) => {
+  try {
+    const { sessionCode } = resolveSession(req);
+    const photos = await listPhotosForSession(sessionCode);
+    res.json({ photos });
+  } catch (err) {
+    console.error(`[${req.requestId}] list-photos:failed`, err.message);
+    res.status(500).json({ error: 'Could not load saved photos.' });
+  }
+});
+
+// Moderation (portal). Gated by the session code only, by design: anyone who
+// can run the portal for a session can moderate it. Hide is reversible and
+// keeps the photo's QR link working; delete is permanent.
+const moderationLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 60,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many requests. Please wait a moment and try again.' },
+});
+
+app.patch('/api/photos/:id', moderationLimiter, sessionCodeMiddleware, async (req, res) => {
+  try {
+    const { sessionCode } = resolveSession(req);
+    const hidden = req.body && req.body.hidden;
+    if (typeof hidden !== 'boolean') {
+      return res.status(400).json({ error: '"hidden" must be true or false.' });
+    }
+    const updated = await setHidden(sessionCode, req.params.id, hidden);
+    if (!updated) return res.status(404).json({ error: 'Photo not found.' });
+    console.log(`[${req.requestId}] moderate:${hidden ? 'hide' : 'unhide'} id=${updated.id}`);
+    broadcastPhotoUpdated(sessionCode, updated);
+    res.json(updated);
+  } catch (err) {
+    console.error(`[${req.requestId}] moderate:update-failed`, err.message);
+    res.status(500).json({ error: 'Could not update photo.' });
+  }
+});
+
+app.delete('/api/photos/:id', moderationLimiter, sessionCodeMiddleware, async (req, res) => {
+  try {
+    const { sessionCode } = resolveSession(req);
+    const deleted = await deletePhoto(sessionCode, req.params.id);
+    if (!deleted) return res.status(404).json({ error: 'Photo not found.' });
+    console.log(`[${req.requestId}] moderate:delete id=${req.params.id}`);
+    broadcastPhotoDeleted(sessionCode, req.params.id);
+    res.json({ ok: true });
+  } catch (err) {
+    console.error(`[${req.requestId}] moderate:delete-failed`, err.message);
+    res.status(500).json({ error: 'Could not delete photo.' });
+  }
+});
+
+// QR/link target. `/<uuid>` serves a small viewer page with a Download
+// button (public/photo.html); `/<uuid>/image` serves the raw image bytes, and
+// `?download=1` makes the browser save it as a file. Constrained to a strict
+// UUID pattern and placed after the static/API routes above so it can never
+// shadow them. Express wraps this pattern inside its own capture group, so
+// the anchors (^...$) from UUID_PATTERN must be stripped here or the route
+// never matches.
+const UUID_ROUTE_PATTERN = UUID_PATTERN.source.replace(/^\^/, '').replace(/\$$/, '');
+const PHOTO_VIEWER_PATH = path.join(__dirname, '..', 'public', 'photo.html');
+
+app.get(`/:uuid(${UUID_ROUTE_PATTERN})`, async (req, res) => {
+  try {
+    const photo = await findPhoto(req.params.uuid);
+    if (!photo) {
+      return res.status(404).send('Photo not found.');
+    }
+    res.set('Cache-Control', 'private, no-cache');
+    res.sendFile(PHOTO_VIEWER_PATH);
+  } catch (err) {
+    console.error(`[${req.requestId}] photo-page:failed`, err.message);
+    res.status(500).send('Could not load photo.');
+  }
+});
+
+app.get(`/:uuid(${UUID_ROUTE_PATTERN})/image`, async (req, res) => {
+  try {
+    const photo = await findPhoto(req.params.uuid);
+    if (!photo) {
+      return res.status(404).send('Photo not found.');
+    }
+    // Saved photos are immutable and keyed by a random UUID, so they're safe
+    // to cache — but keep it private: the URL is the only thing protecting a
+    // photo, so shared/proxy caches must not hold a copy.
+    res.set('Cache-Control', 'private, max-age=3600');
+    if (req.query.download === '1') {
+      const ext = photo.mimeType === 'image/png' ? 'png' : photo.mimeType === 'image/webp' ? 'webp' : 'jpg';
+      res.attachment(`create-me-${req.params.uuid.slice(0, 8)}.${ext}`);
+    }
+    res.type(photo.mimeType).send(photo.buffer);
+  } catch (err) {
+    console.error(`[${req.requestId}] photo-fetch:failed`, err.message);
+    res.status(500).send('Could not load photo.');
+  }
+});
+
+const certPath = path.join(__dirname, 'cert.pem');
+const keyPath = path.join(__dirname, 'key.pem');
+const hasTlsCerts = fs.existsSync(certPath) && fs.existsSync(keyPath);
+const isDocker = fs.existsSync('/.dockerenv') || process.env.container === 'docker';
+const protocol = hasTlsCerts ? 'https' : 'http';
+
+const server = hasTlsCerts
+  ? https.createServer(
+      {
+        key: fs.readFileSync(keyPath),
+        cert: fs.readFileSync(certPath),
+      },
+      app
+    )
+  : http.createServer(app);
+
+attachRealtime(server, { isValidSessionCode });
+
+// Hydrate the photo index from disk before accepting traffic, so the operator
+// portal never sees an empty gallery just because the process restarted.
+storage
+  .init()
+  .then(({ dataDir, photoCount }) => {
+    console.log(`storage ready: ${dataDir} (${photoCount} saved photo(s))`);
+    server.listen(PORT, () => {
+      const hostIp = (process.env.HOST_IP || '').trim();
+      const localUrl = `${protocol}://localhost:${PORT}`;
+      console.log(`create-me listening on ${localUrl}`);
+
+      if (isDocker) {
+        if (hostIp) {
+          console.log(`Network: ${protocol}://${hostIp}:${PORT}`);
+        } else {
+          console.log('Set HOST_IP in .env to see your LAN URL here');
+        }
+      }
+    });
+  })
+  .catch((err) => {
+    console.error(`storage init failed: ${err.message}`);
+    process.exit(1);
+  });

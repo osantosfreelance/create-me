@@ -1,0 +1,20 @@
+{
+  "name": "create-me",
+  "version": "1.0.0",
+  "description": "Event photo booth web app: capture a selfie, describe a style, get an AI-edited image via a Gemini image model on Vertex AI. Saved photos persist to a file-backed store under DATA_DIR.",
+  "private": true,
+  "main": "server/index.js",
+  "scripts": {
+    "start": "node server/index.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "express": "^4.19.2",
+    "express-rate-limit": "^8.6.2",
+    "google-auth-library": "^9.14.1",
+    "helmet": "^8.3.0",
+    "ws": "^8.18.0"
+  }
+}

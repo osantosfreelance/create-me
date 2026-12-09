@@ -1,0 +1,10 @@
+node_modules/
+.env
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+# Locally saved photos (see server/storage.js)
+data/
+# GCP service-account keys (scripts/aws.ps1 -GcpKeyPath)
+*-sa.json

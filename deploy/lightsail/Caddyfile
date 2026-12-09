@@ -1,0 +1,7 @@
+# SITE_ADDRESS is a domain pointing at the instance's static IP, or
+# "<ip-with-dashes>.sslip.io" when you don't have one. Caddy obtains and
+# renews the HTTPS certificate automatically and proxies WebSockets (/ws).
+{$SITE_ADDRESS} {
+	encode gzip
+	reverse_proxy app:8080
+}

@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, minimum-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+<title>CREATE ME — Operator Portal</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+<link rel="stylesheet" href="/style.css" />
+<link rel="stylesheet" href="/portal.css" />
+</head>
+<body>
+  <main id="portal-app">
+
+    <!-- Screen 0: Session Code Login -->
+    <section id="screen-session-code" class="screen active">
+      <header class="app-header">
+        <h1>CREATE ME</h1>
+        <p class="tagline">Operator Portal — enter your session code.</p>
+      </header>
+      <div class="session-code-form">
+        <input id="session-code-input" type="password" placeholder="Session Code" maxlength="100" />
+        <button id="btn-session-code-submit" class="btn btn-primary">Enter</button>
+      </div>
+      <p id="session-code-error" class="error-text" hidden></p>
+    </section>
+
+    <!-- Screen 1: Saved photos grid -->
+    <section id="screen-gallery" class="screen">
+      <header class="app-header">
+        <h1>Your Photos</h1>
+        <p class="tagline">
+          Find your photo below and scan its QR code with your phone to view or download it.
+          New photos appear here automatically as they are saved on the kiosk.
+        </p>
+      </header>
+      <div class="controls gallery-controls">
+        <button id="btn-refresh" class="btn btn-secondary">Refresh</button>
+        <button id="btn-wall" class="btn btn-primary">Wall mode</button>
+        <button id="btn-manage" class="btn btn-ghost" aria-pressed="false">Manage</button>
+        <span id="connection-status" class="connection-status" data-state="connecting">Connecting&hellip;</span>
+      </div>
+      <p id="gallery-error" class="error-text" hidden></p>
+      <p id="gallery-empty" class="tagline" hidden>No photos yet — take one on the kiosk and tap Save.</p>
+      <div id="gallery-grid" class="gallery-grid"></div>
+    </section>
+
+  </main>
+
+  <footer class="app-footer">powered by Olie Santos</footer>
+
+  <!-- Same QR presentation the kiosk shows after an attendee taps Save. -->
+  <div id="qr-modal" class="modal-overlay" hidden>
+    <div class="modal-box">
+      <h2>Your Photo</h2>
+      <p>Scan this code with your phone to view or download it.</p>
+      <div id="qr-modal-code" class="save-qr"></div>
+      <p id="qr-modal-link" class="save-link"></p>
+      <div class="controls">
+        <a id="qr-modal-open" class="btn btn-secondary" target="_blank" rel="noopener">Open Image</a>
+        <button id="btn-qr-modal-close" class="btn btn-primary">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Delete confirmation (moderation). -->
+  <div id="delete-modal" class="modal-overlay" hidden>
+    <div class="modal-box">
+      <h2>Delete this photo?</h2>
+      <img id="delete-modal-photo" class="delete-modal-photo" alt="" />
+      <p>This permanently removes the photo. Its QR code and link will stop working.</p>
+      <p id="delete-modal-error" class="error-text" hidden></p>
+      <div class="controls">
+        <button id="btn-delete-cancel" class="btn btn-secondary">Cancel</button>
+        <button id="btn-delete-confirm" class="btn btn-danger">Delete</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Wall mode: full-screen slideshow for a big display next to the kiosk. -->
+  <div id="wall" class="wall" hidden>
+    <div class="wall-stage">
+      <img id="wall-photo" class="wall-photo" alt="Saved photo" />
+      <span id="wall-badge" class="wall-badge" hidden>Just in!</span>
+    </div>
+    <aside class="wall-side">
+      <h1 class="wall-title">CREATE ME</h1>
+      <div id="wall-qr" class="wall-qr"></div>
+      <p class="wall-scan">Scan to download your photo</p>
+      <p id="wall-empty" class="wall-scan" hidden>Photos appear here as soon as they are saved on the kiosk.</p>
+    </aside>
+    <button id="btn-wall-exit" class="wall-exit" aria-label="Exit wall mode">&times;</button>
+  </div>
+
+  <script src="/no-zoom.js"></script>
+  <script src="/vendor/qrcode.js"></script>
+  <script src="/portal.js"></script>
+</body>
+</html>

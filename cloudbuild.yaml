@@ -1,0 +1,60 @@
+substitutions:
+  _SERVICE_NAME: create-me
+  _REGION: europe-west1
+  _SESSION_CODES: demo:1
+  # GCS bucket mounted at /data so saved photos survive restarts/redeploys.
+  # Must already exist — scripts/gcp.ps1 creates it automatically.
+  _PHOTO_BUCKET: ""
+  # Vertex AI location for the configured image model (server/gemini.js).
+  # "global" avoids region-specific quota limits; pin a region (e.g.
+  # europe-west1) for EU-only data processing. Must match the location
+  # granted roles/aiplatform.user by `scripts/gcp.ps1 -Action setup` (same
+  # project's compute service account).
+  _VERTEX_LOCATION: global
+  # Optional override for the Vertex image model id (see server/gemini.js).
+  # Leave empty to use the app's built-in default; set it to switch models
+  # (e.g. a renamed Nano Banana id, or gemini-2.5-flash-image for lower cost)
+  # without a code change. An invalid id is ignored in favour of the default.
+  _VERTEX_IMAGE_MODEL: ""
+
+steps:
+  - name: gcr.io/cloud-builders/docker
+    args:
+      - build
+      - -f
+      - Dockerfile
+      - -t
+      - gcr.io/$PROJECT_ID/${_SERVICE_NAME}:$BUILD_ID
+      - .
+
+  - name: gcr.io/cloud-builders/docker
+    args:
+      - push
+      - gcr.io/$PROJECT_ID/${_SERVICE_NAME}:$BUILD_ID
+
+  # --execution-environment=gen2 is required for GCS volume mounts.
+  # min/max instances stay pinned to 1: the operator portal's WebSocket
+  # subscribers are tracked in-process, so a second instance would not see
+  # photos saved against the first.
+  - name: gcr.io/cloud-builders/gcloud
+    entrypoint: gcloud
+    args:
+      - run
+      - deploy
+      - ${_SERVICE_NAME}
+      - --image=gcr.io/$PROJECT_ID/${_SERVICE_NAME}:$BUILD_ID
+      - --region=${_REGION}
+      - --platform=managed
+      - --allow-unauthenticated
+      - --port=8080
+      - --execution-environment=gen2
+      - --min-instances=1
+      - --max-instances=1
+      - --concurrency=200
+      - --add-volume=name=photo-data,type=cloud-storage,bucket=${_PHOTO_BUCKET},mount-options=uid=1001;gid=1001
+      - --add-volume-mount=volume=photo-data,mount-path=/data
+      - --set-env-vars=FORCE_HTTP=true,DATA_DIR=/data,SESSION_CODES=${_SESSION_CODES},VERTEX_PROJECT_ID=$PROJECT_ID,VERTEX_LOCATION=${_VERTEX_LOCATION},VERTEX_IMAGE_MODEL=${_VERTEX_IMAGE_MODEL}
+      - --quiet
+
+images:
+  - gcr.io/$PROJECT_ID/${_SERVICE_NAME}:$BUILD_ID

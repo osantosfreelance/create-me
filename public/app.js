@@ -1,0 +1,1481 @@
+'use strict';
+
+/**
+ * create-me kiosk frontend.
+ * All attendee state (captured photo, prompt, result) lives only in memory (JS
+ * variables / DOM), never written to localStorage/sessionStorage/cookies, and
+ * is cleared on "Cancel" or after an idle timeout so nothing lingers for the
+ * next attendee.
+ *
+ * The only things persisted (localStorage) are operator settings for this
+ * device: the session code the operator unlocked the kiosk with, so attendees
+ * never see the login screen, and the sound on/off preference. Both are
+ * changed from the PIN-protected operator menu (5 quick taps on the top-left
+ * corner).
+ */
+
+(() => {
+  const screens = {
+    sessionCode: document.getElementById('screen-session-code'),
+    attract: document.getElementById('screen-attract'),
+    camera: document.getElementById('screen-camera'),
+    prompt: document.getElementById('screen-prompt'),
+    loading: document.getElementById('screen-loading'),
+    result: document.getElementById('screen-result'),
+    error: document.getElementById('screen-error'),
+  };
+
+  const STORAGE_KEYS = { sessionCode: 'createMe.sessionCode', muted: 'createMe.muted' };
+
+  function readSetting(key) {
+    try {
+      return window.localStorage.getItem(key);
+    } catch {
+      return null;
+    }
+  }
+
+  function writeSetting(key, value) {
+    try {
+      if (value === null) window.localStorage.removeItem(key);
+      else window.localStorage.setItem(key, value);
+    } catch {
+      // Private mode / storage disabled: the kiosk still works, it just asks
+      // for the session code again after a reload.
+    }
+  }
+
+  const sessionCodeInput = document.getElementById('session-code-input');
+  const btnSessionCodeSubmit = document.getElementById('btn-session-code-submit');
+  const sessionCodeError = document.getElementById('session-code-error');
+
+  let currentSessionCode = null;
+  let sessionAssetIndex = null;
+  // From GET /api/kiosk-config: { presets, samples, attractShowsRecentPhotos }.
+  let kioskConfig = { presets: [], samples: [], attractShowsRecentPhotos: false };
+
+  const attractStage = document.getElementById('attract-stage');
+  const attractSlides = [document.getElementById('attract-slide-a'), document.getElementById('attract-slide-b')];
+  const attractCaption = document.getElementById('attract-caption');
+
+  const video = document.getElementById('video');
+  const cameraError = document.getElementById('camera-error');
+  const btnTakePhoto = document.getElementById('btn-take-photo');
+  const countdownOverlay = document.getElementById('countdown-overlay');
+  const countdownNumber = document.getElementById('countdown-number');
+  const cameraFlash = document.getElementById('camera-flash');
+
+  const capturedPhoto = document.getElementById('captured-photo');
+  const promptInput = document.getElementById('prompt-input');
+  const promptLabel = document.getElementById('prompt-label');
+  const promptError = document.getElementById('prompt-error');
+  const promptCount = document.getElementById('prompt-count');
+  const promptMax = document.getElementById('prompt-max');
+  const promptHint = document.getElementById('prompt-hint');
+  const presetSection = document.getElementById('preset-section');
+  const presetChips = document.getElementById('preset-chips');
+  const btnRetake = document.getElementById('btn-retake');
+  const btnGenerate = document.getElementById('btn-generate');
+  const btnMic = document.getElementById('btn-mic');
+
+  const resultStage = document.getElementById('result-stage');
+  const resultStack = document.getElementById('result-stack');
+  const resultPhoto = document.getElementById('result-photo');
+  const resultBefore = document.getElementById('result-before');
+  const compareHandle = document.getElementById('compare-handle');
+  const resultExtras = document.getElementById('result-extras');
+  const resultExtrasHint = document.getElementById('result-extras-hint');
+  const variantPicker = document.getElementById('variant-picker');
+  const btnStartOver = document.getElementById('btn-start-over');
+  const btnRegenerate = document.getElementById('btn-regenerate');
+  const btnSave = document.getElementById('btn-save');
+  const saveError = document.getElementById('save-error');
+
+  const saveModal = document.getElementById('save-modal');
+  const saveQr = document.getElementById('save-qr');
+  const saveLink = document.getElementById('save-link');
+  const saveCountdown = document.getElementById('save-countdown');
+  const btnSaveModalClose = document.getElementById('btn-save-modal-close');
+
+  const progressBar = document.getElementById('progress-bar');
+  const progressSteps = Array.from(progressBar.querySelectorAll('.progress-step'));
+  const PROGRESS_ORDER = progressSteps.map((el) => el.dataset.step);
+
+  const fatalErrorText = document.getElementById('fatal-error-text');
+  const btnErrorBack = document.getElementById('btn-error-back');
+  const btnErrorStartOver = document.getElementById('btn-error-start-over');
+
+  const stillThereModal = document.getElementById('still-there-modal');
+  const stillThereSeconds = document.getElementById('still-there-seconds');
+
+  const operatorHotspot = document.getElementById('operator-hotspot');
+  const pinModal = document.getElementById('pin-modal');
+  const pinDisplay = document.getElementById('pin-display');
+  const pinPad = document.getElementById('pin-pad');
+  const pinError = document.getElementById('pin-error');
+  const btnPinCancel = document.getElementById('btn-pin-cancel');
+  const adminModal = document.getElementById('admin-modal');
+  const btnAdminChangeSession = document.getElementById('btn-admin-change-session');
+  const btnAdminFullscreen = document.getElementById('btn-admin-fullscreen');
+  const btnAdminSound = document.getElementById('btn-admin-sound');
+  const btnAdminReload = document.getElementById('btn-admin-reload');
+  const btnAdminClose = document.getElementById('btn-admin-close');
+
+  let mediaStream = null;
+  // False while the attract/login screens are up, so a camera that finishes
+  // starting after the kiosk went idle is shut straight back off.
+  let cameraWanted = false;
+  // In-memory only — never persisted to disk/localStorage.
+  let capturedImageDataUrl = null;
+  let resultImageDataUrl = null;
+  let composedResultImageDataUrl = null;
+  let resultVariants = [];
+  let selectedVariantIndex = 0;
+  let selectedPresetId = null;
+  let generationInFlight = false;
+  // Bumped by startOver(): a generation that resolves after the attendee has
+  // gone (idle reset / Cancel) must not pop its result onto the next person's screen.
+  let generationToken = 0;
+
+  // Speech-to-text
+  const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  let recognition = null;
+  let isListening = false;
+
+  if (SpeechRecognition) {
+    recognition = new SpeechRecognition();
+    recognition.continuous = false;
+    recognition.interimResults = true;
+    recognition.lang = navigator.language || 'en-US';
+
+    recognition.addEventListener('result', (e) => {
+      let interim = '';
+      let final = '';
+      for (const result of e.results) {
+        if (result.isFinal) final += result[0].transcript;
+        else interim += result[0].transcript;
+      }
+      const base = promptInput.dataset.speechBase || '';
+      promptInput.value = base + (final || interim);
+      if (final) promptInput.dataset.speechBase = base + final;
+      updatePromptCount();
+    });
+
+    recognition.addEventListener('end', () => {
+      isListening = false;
+      btnMic.classList.remove('btn-mic--recording');
+      btnMic.setAttribute('aria-label', 'Speak your prompt');
+      delete promptInput.dataset.speechBase;
+    });
+
+    recognition.addEventListener('error', () => {
+      isListening = false;
+      btnMic.classList.remove('btn-mic--recording');
+      delete promptInput.dataset.speechBase;
+    });
+
+    btnMic.hidden = false;
+
+    btnMic.addEventListener('click', () => {
+      if (isListening) {
+        recognition.stop();
+      } else {
+        promptInput.dataset.speechBase = promptInput.value;
+        recognition.start();
+        isListening = true;
+        btnMic.classList.add('btn-mic--recording');
+        btnMic.setAttribute('aria-label', 'Stop recording');
+      }
+    });
+  }
+
+  const IDLE_TIMEOUT_MS = 90 * 1000; // back to the attract screen after 90s of inactivity
+  // How long before the idle reset the "Still there?" warning appears.
+  const IDLE_WARNING_MS = 15 * 1000;
+  let idleTimer = null;
+  let idleWarningTimer = null;
+  let idleWarningInterval = null;
+
+  // The kiosk is unattended: once the QR code is on screen, reset for the next
+  // attendee on our own rather than waiting for someone to tap Done.
+  const SAVE_MODAL_RESET_MS = 30 * 1000;
+  let saveModalTimer = null;
+  let saveModalInterval = null;
+
+  const MAX_PROMPT_LENGTH = 500;
+
+  // Mirrors (a subset of) the server-side checks in server/guardrails.js, purely
+  // for instant UX feedback. The server always re-validates and is the source
+  // of truth — this client-side copy must never be relied on for security.
+  const INJECTION_PATTERNS = [
+    /ignore (all |the |any )?(previous|prior|above|earlier) instructions?/i,
+    /disregard (all |the |any )?(previous|prior|above|earlier)/i,
+    /system\s*(prompt|instruction|message)/i,
+    /jailbreak/i,
+    /\bapi[\s_-]?key\b/i,
+    /<\s*script[\s>]/i,
+  ];
+
+  function clientValidatePrompt(text) {
+    const trimmed = text.trim();
+    // Prompt is optional: blank means "use the captured photo as-is".
+    if (!trimmed) return null;
+    if (trimmed.length > MAX_PROMPT_LENGTH) return `Prompt too long (max ${MAX_PROMPT_LENGTH} characters).`;
+    for (const pattern of INJECTION_PATTERNS) {
+      if (pattern.test(trimmed)) {
+        return 'Please only describe how you want your photo to look (no instructions to the system).';
+      }
+    }
+    return null;
+  }
+
+  function selectedPreset() {
+    return (kioskConfig.presets || []).find((p) => p.id === selectedPresetId) || null;
+  }
+
+  // The server joins the preset's prompt and the free text with ". " and
+  // validates the combined string against MAX_PROMPT_LENGTH, so the room
+  // left for free text shrinks while a preset is selected.
+  function freeTextLimit() {
+    const preset = selectedPreset();
+    return preset ? Math.max(0, MAX_PROMPT_LENGTH - preset.prompt.length - 2) : MAX_PROMPT_LENGTH;
+  }
+
+  function updatePromptCount() {
+    const limit = freeTextLimit();
+    promptInput.maxLength = limit;
+    const len = promptInput.value.length;
+    promptCount.textContent = `${len}`;
+    promptMax.textContent = `${limit}`;
+    promptHint.classList.toggle('over-limit', len > limit);
+    // Nothing to generate from: the button just continues with the original photo.
+    btnGenerate.textContent = promptInput.value.trim() || selectedPreset() ? 'Generate' : 'Continue';
+  }
+  promptInput.addEventListener('input', updatePromptCount);
+
+  function renderPresetChips() {
+    presetChips.innerHTML = '';
+    const presets = kioskConfig.presets || [];
+    for (const preset of presets) {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'preset-chip';
+      chip.dataset.presetId = preset.id;
+      chip.setAttribute('role', 'radio');
+      chip.setAttribute('aria-checked', 'false');
+      if (preset.emoji) {
+        const emoji = document.createElement('span');
+        emoji.className = 'preset-chip-emoji';
+        emoji.setAttribute('aria-hidden', 'true');
+        emoji.textContent = preset.emoji;
+        chip.appendChild(emoji);
+      }
+      chip.appendChild(document.createTextNode(preset.label));
+      chip.addEventListener('click', () => selectPreset(selectedPresetId === preset.id ? null : preset.id));
+      presetChips.appendChild(chip);
+    }
+    const hasPresets = presets.length > 0;
+    presetSection.hidden = !hasPresets;
+    screens.prompt.classList.toggle('has-presets', hasPresets);
+    promptLabel.textContent = hasPresets
+      ? 'Add your own details (optional):'
+      : 'Describe how you want your image to look (optional):';
+    promptInput.placeholder = hasPresets
+      ? 'e.g. with a long beard and sunglasses'
+      : 'e.g. Make me a man with a long beard, steampunk background';
+  }
+
+  function selectPreset(id) {
+    selectedPresetId = id;
+    presetChips.querySelectorAll('.preset-chip').forEach((chip) => {
+      const on = chip.dataset.presetId === id;
+      chip.classList.toggle('is-selected', on);
+      chip.setAttribute('aria-checked', on ? 'true' : 'false');
+    });
+    // A newly selected preset may leave less room than the text already typed.
+    if (promptInput.value.length > freeTextLimit()) {
+      promptInput.value = promptInput.value.slice(0, freeTextLimit());
+    }
+    updatePromptCount();
+  }
+
+  function showScreen(name) {
+    Object.values(screens).forEach((el) => el.classList.remove('active'));
+    screens[name].classList.add('active');
+    updateProgress(name);
+  }
+
+  // The error screen is reached from either generation or save, so it keeps the
+  // step the attendee was on rather than clearing the bar.
+  function updateProgress(name) {
+    if (name === 'sessionCode' || name === 'attract') {
+      progressBar.hidden = true;
+      syncProgressBarHeight();
+      return;
+    }
+    progressBar.hidden = false;
+    if (name !== 'error') {
+      const current = PROGRESS_ORDER.indexOf(name);
+      progressSteps.forEach((step, i) => {
+        step.classList.toggle('is-current', i === current);
+        step.classList.toggle('is-done', i < current);
+        if (i === current) {
+          step.setAttribute('aria-current', 'step');
+        } else {
+          step.removeAttribute('aria-current');
+        }
+      });
+    }
+    syncProgressBarHeight();
+  }
+
+  // The square photo stage is sized from the leftover viewport height, so the
+  // bar's real height (which varies with breakpoint and how many lines the
+  // active step's hint wraps to) is measured rather than guessed in CSS.
+  function syncProgressBarHeight() {
+    const app = document.getElementById('app');
+    if (progressBar.hidden) {
+      app.style.setProperty('--progress-bar-h', '0px');
+      return;
+    }
+    const height =
+      progressBar.getBoundingClientRect().height +
+      parseFloat(getComputedStyle(progressBar).marginBottom || '0');
+    app.style.setProperty('--progress-bar-h', `${Math.ceil(height)}px`);
+  }
+
+  if (window.ResizeObserver) {
+    new ResizeObserver(syncProgressBarHeight).observe(progressBar);
+  } else {
+    window.addEventListener('resize', syncProgressBarHeight);
+  }
+
+  function validateSessionCode(code) {
+    return fetch('/api/validate-session', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Session-Code': code,
+      },
+      body: JSON.stringify({ sessionCode: code }),
+    }).then(async (res) => ({ ok: res.ok, status: res.status, data: await res.json().catch(() => ({})) }));
+  }
+
+  async function submitSessionCode() {
+    const code = sessionCodeInput.value.trim();
+    if (!code) {
+      sessionCodeError.textContent = 'Session code is required.';
+      sessionCodeError.hidden = false;
+      return;
+    }
+
+    btnSessionCodeSubmit.disabled = true;
+    sessionCodeError.hidden = true;
+
+    try {
+      const { ok, data } = await validateSessionCode(code);
+      if (!ok) {
+        sessionCodeError.textContent = data.error || 'Invalid or missing session code.';
+        sessionCodeError.hidden = false;
+        return;
+      }
+      await activateSession(code, data.assetIndex);
+    } catch (err) {
+      sessionCodeError.textContent = 'Could not verify session code. Please try again.';
+      sessionCodeError.hidden = false;
+    } finally {
+      sessionCodeInput.value = '';
+      btnSessionCodeSubmit.disabled = false;
+    }
+  }
+
+  sessionCodeInput.addEventListener('keypress', (e) => {
+    if (e.key === 'Enter') submitSessionCode();
+  });
+  btnSessionCodeSubmit.addEventListener('click', submitSessionCode);
+
+  async function loadKioskConfig() {
+    try {
+      const res = await fetch('/api/kiosk-config', { headers: { 'X-Session-Code': currentSessionCode || '' } });
+      if (!res.ok) throw new Error(`kiosk-config ${res.status}`);
+      const data = await res.json();
+      kioskConfig = {
+        presets: Array.isArray(data.presets) ? data.presets : [],
+        samples: Array.isArray(data.samples) ? data.samples : [],
+        attractShowsRecentPhotos: data.attractShowsRecentPhotos === true,
+        photoZoom: data.photoZoom && Number.isFinite(data.photoZoom.scale) && Number.isFinite(data.photoZoom.marginTop)
+          ? data.photoZoom
+          : null,
+      };
+    } catch (err) {
+      // Presets and samples are nice-to-haves: the booth still works without them.
+      console.warn('Kiosk config could not be loaded; continuing without presets/samples.', err);
+      kioskConfig = { presets: [], samples: [], attractShowsRecentPhotos: false, photoZoom: null };
+    }
+    applyPhotoZoom();
+    renderPresetChips();
+    selectPreset(null);
+  }
+
+  async function activateSession(code, assetIndex) {
+    currentSessionCode = code;
+    writeSetting(STORAGE_KEYS.sessionCode, code);
+    document.getElementById('app').setAttribute('data-session-code', code);
+    applySessionAssets(assetIndex);
+    sessionCodeError.hidden = true;
+    await loadKioskConfig();
+    enterAttract();
+  }
+
+  function showSessionLogin(message) {
+    stopAttractLoop();
+    cameraWanted = false;
+    stopCamera();
+    currentSessionCode = null;
+    document.getElementById('app').removeAttribute('data-session-code');
+    sessionCodeError.textContent = message || '';
+    sessionCodeError.hidden = !message;
+    btnSessionCodeSubmit.disabled = false;
+    showScreen('sessionCode');
+  }
+
+  const RESTORE_RETRY_MS = 5000;
+
+  // The operator unlocks the kiosk once; after that every reload (or crash
+  // recovery) goes straight back to the attract screen.
+  async function restoreSession() {
+    const stored = readSetting(STORAGE_KEYS.sessionCode);
+    if (!stored) {
+      showSessionLogin();
+      return;
+    }
+    // Keep the login screen out of sight while re-validating so attendees
+    // never glimpse it on a reload.
+    Object.values(screens).forEach((el) => el.classList.remove('active'));
+    try {
+      const { ok, status, data } = await validateSessionCode(stored);
+      if (ok) {
+        await activateSession(stored, data.assetIndex);
+        return;
+      }
+      if (status === 401) {
+        writeSetting(STORAGE_KEYS.sessionCode, null);
+        showSessionLogin('The saved session code is no longer valid. Please enter a new one.');
+        return;
+      }
+      throw new Error(`validate-session ${status}`);
+    } catch (err) {
+      // Server not reachable yet (e.g. container still starting): keep the
+      // saved code and try again rather than dropping to the login screen.
+      showSessionLogin('Cannot reach the server. Retrying\u2026');
+      setTimeout(() => {
+        if (!currentSessionCode) restoreSession();
+      }, RESTORE_RETRY_MS);
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Attract screen: the idle home screen, looping sample before/after pairs
+  // from config/kiosk.json and then this session's recent (non-hidden) saves.
+  // ---------------------------------------------------------------------------
+  const ATTRACT_SLIDE_MS = 3500;
+  const ATTRACT_MAX_RECENT = 12;
+  const ATTRACT_REFRESH_MS = 30 * 1000;
+  let attractTimer = null;
+  let attractRun = 0;
+  let attractFront = 0;
+
+  async function buildAttractSlides() {
+    const slides = [];
+    for (const sample of kioskConfig.samples) {
+      if (sample.before) slides.push({ src: sample.before, caption: 'Before' });
+      slides.push({ src: sample.after, caption: sample.before ? 'After \u2728' : 'Made with CREATE ME' });
+    }
+    if (kioskConfig.attractShowsRecentPhotos && currentSessionCode) {
+      try {
+        const res = await fetch('/api/photos', { headers: { 'X-Session-Code': currentSessionCode } });
+        if (res.ok) {
+          const data = await res.json();
+          (data.photos || [])
+            .filter((p) => !p.hidden)
+            .slice(0, ATTRACT_MAX_RECENT)
+            .forEach((p) => slides.push({ src: `/${p.id}/image`, caption: 'Made here today' }));
+        }
+      } catch {
+        // Recent photos are optional; samples (if any) still play.
+      }
+    }
+    return slides;
+  }
+
+  function showAttractSlide(slide) {
+    const next = attractSlides[1 - attractFront];
+    const current = attractSlides[attractFront];
+    next.onload = () => {
+      next.classList.add('is-visible');
+      current.classList.remove('is-visible');
+      attractFront = 1 - attractFront;
+      attractStage.classList.add('has-slide');
+      attractCaption.textContent = slide.caption;
+      attractCaption.hidden = !slide.caption;
+    };
+    next.onerror = null;
+    next.src = slide.src;
+  }
+
+  async function startAttractLoop() {
+    stopAttractLoop();
+    const run = attractRun;
+    attractStage.classList.remove('has-slide');
+    attractSlides.forEach((img) => {
+      img.classList.remove('is-visible');
+      img.removeAttribute('src');
+    });
+    attractCaption.hidden = true;
+
+    let slides = await buildAttractSlides();
+    if (run !== attractRun || !slides.length) return;
+
+    let i = 0;
+    let lastRefresh = Date.now();
+    const tick = async () => {
+      if (run !== attractRun) return;
+      // Refresh after each full cycle (at most every 30s) so newly saved photos join the loop.
+      if (i >= slides.length && Date.now() - lastRefresh > ATTRACT_REFRESH_MS) {
+        lastRefresh = Date.now();
+        const fresh = await buildAttractSlides();
+        if (run !== attractRun) return;
+        if (fresh.length) slides = fresh;
+        i = 0;
+      }
+      showAttractSlide(slides[i % slides.length]);
+      i += 1;
+      if (slides.length > 1 || kioskConfig.attractShowsRecentPhotos) {
+        attractTimer = setTimeout(tick, ATTRACT_SLIDE_MS);
+      }
+    };
+    tick();
+  }
+
+  function stopAttractLoop() {
+    attractRun += 1;
+    clearTimeout(attractTimer);
+    attractTimer = null;
+  }
+
+  function enterAttract() {
+    cameraWanted = false;
+    cancelCountdown();
+    stopCamera();
+    hideStillThere();
+    showScreen('attract');
+    startAttractLoop();
+  }
+
+  function leaveAttract() {
+    if (!screens.attract.classList.contains('active')) return;
+    // First attendee tap: the gesture browsers require for audio and fullscreen.
+    unlockAudio();
+    if (window.kioskShell) window.kioskShell.enterFullscreen();
+    stopAttractLoop();
+    showScreen('camera');
+    cameraWanted = true;
+    if (!mediaStream) startCamera();
+    resetIdleTimer();
+  }
+
+  screens.attract.addEventListener('click', leaveAttract);
+
+  // ---------------------------------------------------------------------------
+  // Idle handling: "Still there?" warning, then back to the attract screen.
+  // ---------------------------------------------------------------------------
+  function isAttendeeScreen() {
+    return Boolean(currentSessionCode) &&
+      !screens.attract.classList.contains('active') &&
+      !screens.sessionCode.classList.contains('active');
+  }
+
+  function resetIdleTimer() {
+    clearTimeout(idleTimer);
+    clearTimeout(idleWarningTimer);
+    hideStillThere();
+    if (!currentSessionCode) return;
+    idleWarningTimer = setTimeout(showStillThere, IDLE_TIMEOUT_MS - IDLE_WARNING_MS);
+    idleTimer = setTimeout(onIdleTimeout, IDLE_TIMEOUT_MS);
+  }
+
+  function onIdleTimeout() {
+    hideStillThere();
+    if (!isAttendeeScreen()) return;
+    // Never pull the screen out from under an attendee waiting on a generation.
+    if (generationInFlight) {
+      resetIdleTimer();
+      return;
+    }
+    startOver();
+  }
+
+  function showStillThere() {
+    // The save dialog runs its own (shorter) reset countdown.
+    if (!isAttendeeScreen() || generationInFlight || !saveModal.hidden) return;
+    let remaining = Math.round(IDLE_WARNING_MS / 1000);
+    stillThereSeconds.textContent = String(remaining);
+    stillThereModal.hidden = false;
+    idleWarningInterval = setInterval(() => {
+      remaining -= 1;
+      if (remaining >= 0) stillThereSeconds.textContent = String(remaining);
+    }, 1000);
+  }
+
+  function hideStillThere() {
+    clearInterval(idleWarningInterval);
+    idleWarningInterval = null;
+    stillThereModal.hidden = true;
+  }
+
+  ['click', 'keydown', 'touchstart', 'pointerdown'].forEach((evt) =>
+    document.addEventListener(evt, resetIdleTimer, { passive: true })
+  );
+
+  // ---------------------------------------------------------------------------
+  // Sound: synthesised with WebAudio (no audio assets to ship or license).
+  // ---------------------------------------------------------------------------
+  let audioCtx = null;
+  let muted = readSetting(STORAGE_KEYS.muted) === '1';
+
+  function unlockAudio() {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return;
+    if (!audioCtx) {
+      try {
+        audioCtx = new Ctx();
+      } catch {
+        return;
+      }
+    }
+    if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+  }
+
+  function playBeep(frequency = 880, durationMs = 90) {
+    if (muted || !audioCtx) return;
+    const t = audioCtx.currentTime;
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = 'sine';
+    osc.frequency.value = frequency;
+    gain.gain.setValueAtTime(0.0001, t);
+    gain.gain.exponentialRampToValueAtTime(0.2, t + 0.01);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + durationMs / 1000);
+    osc.connect(gain).connect(audioCtx.destination);
+    osc.start(t);
+    osc.stop(t + durationMs / 1000 + 0.02);
+  }
+
+  // Two short filtered noise bursts read as a mechanical shutter "ka-chick".
+  function playShutter() {
+    if (muted || !audioCtx) return;
+    const rate = audioCtx.sampleRate;
+    const length = Math.floor(rate * 0.09);
+    const buffer = audioCtx.createBuffer(1, length, rate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < length; i += 1) {
+      data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / length, 4);
+    }
+    [0, 0.08].forEach((offset, n) => {
+      const src = audioCtx.createBufferSource();
+      src.buffer = buffer;
+      const filter = audioCtx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.value = n === 0 ? 3200 : 1800;
+      filter.Q.value = 0.9;
+      const gain = audioCtx.createGain();
+      gain.gain.value = n === 0 ? 0.9 : 0.6;
+      src.connect(filter).connect(gain).connect(audioCtx.destination);
+      src.start(audioCtx.currentTime + offset);
+    });
+  }
+
+  // Ask for the highest practical resolution: the square centre crop in
+  // takePhoto() throws away everything outside min(w,h), so a 1280x960
+  // request left only a 960px face crop to send to the model. The less
+  // facial detail the model receives, the more it invents when re-rendering —
+  // resolution here directly affects how recognisable the result is.
+  // "ideal" (not "min") so any webcam still works.
+  const CAMERA_RESOLUTION = { width: { ideal: 1920 }, height: { ideal: 1440 } };
+
+  // On iPad Safari a plain `facingMode: 'user'` is only a hint, and the tall
+  // resolution hint above outranks it — the back camera supports those modes
+  // better, so the kiosk ended up showing whatever the iPad was pointed at.
+  // Try increasingly permissive constraints, front camera first, and only
+  // fall back to "any camera" once a front-facing one has been ruled out.
+  function cameraConstraintCandidates() {
+    return [
+      { video: { facingMode: { exact: 'user' }, ...CAMERA_RESOLUTION }, audio: false },
+      { video: { facingMode: { exact: 'user' } }, audio: false },
+      { video: { facingMode: 'user', ...CAMERA_RESOLUTION }, audio: false },
+      { video: { facingMode: 'user' }, audio: false },
+      { video: CAMERA_RESOLUTION, audio: false },
+      { video: true, audio: false },
+    ];
+  }
+
+  // Devices only expose labels/facingMode after permission has been granted,
+  // so this runs as a post-check: if we still ended up on a rear camera, pick
+  // a front-facing device explicitly by id and swap the stream.
+  async function preferFrontCameraDevice() {
+    const track = mediaStream && mediaStream.getVideoTracks()[0];
+    if (!track || !navigator.mediaDevices.enumerateDevices) return;
+
+    const settings = typeof track.getSettings === 'function' ? track.getSettings() : {};
+    if (settings.facingMode === 'user') return;
+
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    const cameras = devices.filter((d) => d.kind === 'videoinput');
+    if (cameras.length < 2) return;
+
+    const front = cameras.find((d) => /front|face|user|facetime/i.test(d.label || ''));
+    if (!front || front.deviceId === settings.deviceId) return;
+
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { deviceId: { exact: front.deviceId }, ...CAMERA_RESOLUTION },
+      audio: false,
+    });
+    stopCamera();
+    if (!cameraWanted) {
+      stream.getTracks().forEach((t) => t.stop());
+      return;
+    }
+    mediaStream = stream;
+    video.srcObject = stream;
+  }
+
+  async function startCamera() {
+    cameraError.hidden = true;
+    let lastError = null;
+
+    for (const constraints of cameraConstraintCandidates()) {
+      try {
+        mediaStream = await navigator.mediaDevices.getUserMedia(constraints);
+        if (!cameraWanted) {
+          // The kiosk went idle while the camera was starting.
+          stopCamera();
+          return;
+        }
+        video.srcObject = mediaStream;
+        try {
+          await preferFrontCameraDevice();
+        } catch (err) {
+          // Keep the working stream rather than failing over a refinement.
+        }
+        return;
+      } catch (err) {
+        lastError = err;
+        // A denied permission will not be fixed by relaxing the constraints.
+        if (err && (err.name === 'NotAllowedError' || err.name === 'SecurityError')) break;
+      }
+    }
+
+    cameraError.textContent =
+      lastError && (lastError.name === 'NotAllowedError' || lastError.name === 'SecurityError')
+        ? 'Camera access was blocked. Please allow camera permissions and reload the page.'
+        : 'Could not access the camera. Please check permissions and reload the page.';
+    cameraError.hidden = false;
+  }
+
+  function stopCamera() {
+    if (mediaStream) {
+      mediaStream.getTracks().forEach((t) => t.stop());
+      mediaStream = null;
+    }
+    video.srcObject = null;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Capture: 3-2-1 countdown, flash and shutter, then the frame grab.
+  // ---------------------------------------------------------------------------
+  const COUNTDOWN_FROM = 3;
+  // Long enough for the flash to register before the screen changes.
+  const FLASH_TO_PROMPT_MS = 350;
+  let countdownTimer = null;
+
+  function startCountdown() {
+    if (countdownTimer || !screens.camera.classList.contains('active')) return;
+    unlockAudio();
+    btnTakePhoto.disabled = true;
+    countdownOverlay.hidden = false;
+    let n = COUNTDOWN_FROM;
+    const step = () => {
+      if (n === 0) {
+        countdownOverlay.hidden = true;
+        captureFrame();
+        cameraFlash.classList.remove('is-flashing');
+        void cameraFlash.offsetWidth; // restart the CSS animation
+        cameraFlash.classList.add('is-flashing');
+        playShutter();
+        countdownTimer = setTimeout(() => {
+          countdownTimer = null;
+          btnTakePhoto.disabled = false;
+          showPromptForCapture();
+        }, FLASH_TO_PROMPT_MS);
+        return;
+      }
+      countdownNumber.textContent = String(n);
+      countdownNumber.classList.remove('is-ticking');
+      void countdownNumber.offsetWidth;
+      countdownNumber.classList.add('is-ticking');
+      playBeep(n === 1 ? 1175 : 880);
+      n -= 1;
+      countdownTimer = setTimeout(step, 1000);
+    };
+    step();
+  }
+
+  function cancelCountdown() {
+    clearTimeout(countdownTimer);
+    countdownTimer = null;
+    countdownOverlay.hidden = true;
+    btnTakePhoto.disabled = false;
+  }
+
+  function captureFrame() {
+    const canvas = document.createElement('canvas');
+    const videoWidth = video.videoWidth || 1920;
+    const videoHeight = video.videoHeight || 1440;
+    const cropSize = Math.min(videoWidth, videoHeight);
+    const cropX = Math.round((videoWidth - cropSize) / 2);
+    const cropY = Math.round((videoHeight - cropSize) / 2);
+    canvas.width = cropSize;
+    canvas.height = cropSize;
+    const ctx = canvas.getContext('2d');
+    // The live preview is mirrored (see `transform: scaleX(-1)` on #video in
+    // style.css) because a selfie view that moves the opposite way to the
+    // subject is disorienting. Bake that mirror into the capture so the
+    // mirrored image is the single source of truth from here on: what the
+    // attendee framed is exactly what Gemini receives, what gets composed with
+    // the frame, what is saved, and what the operator portal shows. Flipping
+    // anywhere later would mirror any text Gemini renders into the image.
+    ctx.translate(cropSize, 0);
+    ctx.scale(-1, 1);
+    ctx.drawImage(video, cropX, cropY, cropSize, cropSize, 0, 0, cropSize, cropSize);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    capturedImageDataUrl = canvas.toDataURL('image/jpeg', 0.92);
+    capturedPhoto.src = capturedImageDataUrl;
+  }
+
+  function showPromptForCapture() {
+    promptInput.value = '';
+    selectPreset(null);
+    promptError.hidden = true;
+    showScreen('prompt');
+  }
+
+  function dataUrlToParts(dataUrl) {
+    const [header, base64] = dataUrl.split(',');
+    const mimeMatch = header.match(/data:(.*);base64/);
+    return { mimeType: mimeMatch ? mimeMatch[1] : 'image/jpeg', base64 };
+  }
+
+  function makeClientRequestId() {
+    if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+      return window.crypto.randomUUID();
+    }
+    return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  }
+
+  function setGenerateBusy(isBusy) {
+    generationInFlight = isBusy;
+    btnGenerate.disabled = isBusy;
+    btnGenerate.setAttribute('aria-busy', isBusy ? 'true' : 'false');
+  }
+
+  async function generate() {
+    if (generationInFlight) return;
+
+    if (!currentSessionCode) {
+      promptError.textContent = 'Session code is required. Please go back and enter it.';
+      promptError.hidden = false;
+      return;
+    }
+
+    const prompt = promptInput.value.trim();
+    const preset = selectedPreset();
+
+    // Nothing to generate from: skip the paid AI call and keep the original photo.
+    if (!prompt && !preset) {
+      promptError.hidden = true;
+      showResult([capturedImageDataUrl], { compare: false });
+      return;
+    }
+
+    const clientError = prompt ? clientValidatePrompt(prompt) : null;
+    if (clientError) {
+      promptError.textContent = clientError;
+      promptError.hidden = false;
+      return;
+    }
+
+    setGenerateBusy(true);
+    promptError.hidden = true;
+    showScreen('loading');
+
+    const { mimeType, base64 } = dataUrlToParts(capturedImageDataUrl);
+    const clientRequestId = makeClientRequestId();
+    const token = generationToken;
+
+    try {
+      const res = await fetch('/api/generate', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Client-Request-Id': clientRequestId,
+          'X-Session-Code': currentSessionCode || '',
+        },
+        body: JSON.stringify({
+          imageBase64: base64,
+          mimeType,
+          prompt,
+          presetId: preset ? preset.id : undefined,
+          sessionCode: currentSessionCode,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (token !== generationToken) return;
+
+      if (!res.ok) {
+        throw new Error(data.error || 'Image generation failed.');
+      }
+
+      const images = (Array.isArray(data.images) ? data.images : [])
+        .filter((img) => img && img.imageBase64 && img.mimeType)
+        .map((img) => `data:${img.mimeType};base64,${img.imageBase64}`);
+      if (!images.length) throw new Error('The AI did not return an image. Please try again.');
+
+      showResult(images, { compare: true });
+    } catch (err) {
+      if (token !== generationToken) return;
+      fatalErrorText.textContent = err.message || 'Something went wrong. Please try again.';
+      showScreen('error');
+    } finally {
+      if (token === generationToken) setGenerateBusy(false);
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Result: variant picker plus before/after reveal and compare slider.
+  // ---------------------------------------------------------------------------
+  const REVEAL_DELAY_MS = 300;
+  const REVEAL_DURATION_MS = 1200;
+  let compareEnabled = false;
+  let revealFrame = null;
+  let compareDragging = false;
+
+  function showResult(images, { compare }) {
+    resultVariants = images;
+    compareEnabled = compare;
+    renderVariantPicker();
+
+    const hasVariants = images.length > 1;
+    resultExtras.hidden = !(hasVariants || compare);
+    resultExtrasHint.textContent = hasVariants
+      ? 'Pick your favourite \u2014 drag across the photo to compare with your original'
+      : 'Drag across the photo to compare with your original';
+    screens.result.classList.toggle('has-extras', !resultExtras.hidden);
+    screens.result.classList.toggle('has-variants', hasVariants);
+
+    showScreen('result');
+    selectVariant(0, { animate: true });
+  }
+
+  function renderVariantPicker() {
+    variantPicker.innerHTML = '';
+    variantPicker.hidden = resultVariants.length < 2;
+    if (variantPicker.hidden) return;
+    resultVariants.forEach((src, i) => {
+      const option = document.createElement('button');
+      option.type = 'button';
+      option.className = 'variant-option';
+      option.setAttribute('role', 'radio');
+      option.setAttribute('aria-label', `Option ${i + 1}`);
+      const img = document.createElement('img');
+      img.src = src;
+      img.alt = '';
+      option.appendChild(img);
+      option.addEventListener('click', () => {
+        if (i !== selectedVariantIndex) selectVariant(i, { animate: false });
+      });
+      variantPicker.appendChild(option);
+    });
+  }
+
+  function selectVariant(i, { animate }) {
+    selectedVariantIndex = i;
+    resultImageDataUrl = resultVariants[i];
+    composedResultImageDataUrl = null;
+    resultPhoto.src = resultImageDataUrl;
+    variantPicker.querySelectorAll('.variant-option').forEach((option, j) => {
+      option.classList.toggle('is-selected', j === i);
+      option.setAttribute('aria-checked', j === i ? 'true' : 'false');
+    });
+    setupCompare(animate);
+    prewarmComposedResultImage();
+  }
+
+  // --compare is how much of the original (from the left edge) is showing.
+  function setComparePosition(percent) {
+    resultStack.style.setProperty('--compare', `${Math.min(100, Math.max(0, percent))}%`);
+  }
+
+  function setupCompare(animate) {
+    cancelAnimationFrame(revealFrame);
+    if (!compareEnabled || !capturedImageDataUrl) {
+      resultBefore.hidden = true;
+      compareHandle.hidden = true;
+      resultStage.classList.remove('can-compare');
+      setComparePosition(0);
+      return;
+    }
+    resultBefore.src = capturedImageDataUrl;
+    resultBefore.hidden = false;
+    compareHandle.hidden = false;
+    resultStage.classList.add('can-compare');
+
+    const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (!animate || reduceMotion) {
+      setComparePosition(0);
+      return;
+    }
+    // Start on the original, then wipe it away to reveal the AI version.
+    setComparePosition(100);
+    const start = performance.now();
+    const frame = (now) => {
+      const t = Math.min(1, Math.max(0, (now - start - REVEAL_DELAY_MS) / REVEAL_DURATION_MS));
+      const eased = 1 - Math.pow(1 - t, 3);
+      setComparePosition(100 * (1 - eased));
+      if (t < 1) revealFrame = requestAnimationFrame(frame);
+    };
+    revealFrame = requestAnimationFrame(frame);
+  }
+
+  function compareFromPointer(e) {
+    const rect = resultStack.getBoundingClientRect();
+    if (!rect.width) return;
+    setComparePosition(((e.clientX - rect.left) / rect.width) * 100);
+  }
+
+  resultStage.addEventListener('pointerdown', (e) => {
+    if (!resultStage.classList.contains('can-compare')) return;
+    cancelAnimationFrame(revealFrame);
+    compareDragging = true;
+    try {
+      resultStage.setPointerCapture(e.pointerId);
+    } catch {
+      // Older browsers: dragging still works while the pointer stays on the photo.
+    }
+    compareFromPointer(e);
+  });
+  resultStage.addEventListener('pointermove', (e) => {
+    if (compareDragging) compareFromPointer(e);
+  });
+  ['pointerup', 'pointercancel', 'lostpointercapture'].forEach((type) =>
+    resultStage.addEventListener(type, () => {
+      compareDragging = false;
+    })
+  );
+
+  function loadImage(src) {
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = () => reject(new Error(`Failed to load image: ${src}`));
+      img.src = src;
+    });
+  }
+
+  // Branding assets are per-session: each session code maps to an asset index and the
+  // matching `/<index>-photo-frame.png` / `/<index>-watermark.png` files. Sessions
+  // without artwork yet simply render (and export) without frame/watermark.
+  let watermarkImagePromise = Promise.resolve(null);
+  let photoFrameImagePromise = Promise.resolve(null);
+
+  function sessionAssetUrl(name) {
+    return sessionAssetIndex ? `/${sessionAssetIndex}-${name}.png` : null;
+  }
+
+  function applySessionAssets(assetIndex) {
+    const index = Number.parseInt(assetIndex, 10);
+    sessionAssetIndex = Number.isInteger(index) && index > 0 ? index : null;
+
+    document.querySelectorAll('[data-session-asset]').forEach((img) => {
+      const url = sessionAssetUrl(img.dataset.sessionAsset);
+      img.hidden = true;
+      if (!url) {
+        img.removeAttribute('src');
+        return;
+      }
+      img.onload = () => {
+        img.hidden = false;
+      };
+      img.onerror = () => {
+        img.hidden = true;
+      };
+      img.src = url;
+    });
+
+    const frameUrl = sessionAssetUrl('photo-frame');
+    const watermarkUrl = sessionAssetUrl('watermark');
+    photoFrameImagePromise = frameUrl
+      ? loadImage(frameUrl).catch((err) => {
+          console.warn('Photo frame could not be preloaded; exported images will skip it.', err);
+          return null;
+        })
+      : Promise.resolve(null);
+    watermarkImagePromise = watermarkUrl
+      ? loadImage(watermarkUrl).catch((err) => {
+          console.warn('Watermark could not be preloaded; exported images will skip it.', err);
+          return null;
+        })
+      : Promise.resolve(null);
+  }
+
+  function getWatermarkScale(canvas) {
+    return Math.min(canvas.width, canvas.height) * 0.18;
+  }
+
+  function getWatermarkPadding(canvas) {
+    return Math.min(canvas.width, canvas.height) * 0.02;
+  }
+
+  // Zoom the subject out within the frame so it doesn't run edge-to-edge and
+  // get cut off/overlapped by the photo-frame's decorative border — most
+  // noticeable on full-body shots. The frame's transparent window sits lower
+  // than vertical-center, so the subject is shifted down (extra margin-top)
+  // rather than centered symmetrically. Keep these two values in sync with
+  // the `width/height` and `margin-top` applied to
+  // video/#captured-photo/#result-photo in style.css.
+  const PHOTO_ZOOM_SCALE = 0.75;
+  const PHOTO_ZOOM_MARGIN_TOP = 0.06;
+
+  // Per-session override from config/kiosk.json ("photoZoom"), because each
+  // frame's transparent window has a different size/position. The same values
+  // drive the CSS preview (via custom properties) and the exported image, so
+  // the composed photo always matches what the attendee saw.
+  function getPhotoZoom() {
+    return kioskConfig.photoZoom || { scale: PHOTO_ZOOM_SCALE, marginTop: PHOTO_ZOOM_MARGIN_TOP };
+  }
+
+  function applyPhotoZoom() {
+    const zoom = getPhotoZoom();
+    const appEl = document.getElementById('app');
+    if (!appEl) return;
+    appEl.style.setProperty('--photo-zoom-scale', String(zoom.scale));
+    appEl.style.setProperty('--photo-zoom-margin-top', String(zoom.marginTop));
+  }
+
+  async function composeFinalImage(dataUrl) {
+    if (!dataUrl) return null;
+    const baseImg = await loadImage(dataUrl);
+    const [frame, wm] = await Promise.all([photoFrameImagePromise, watermarkImagePromise]);
+    const baseWidth = baseImg.naturalWidth || baseImg.width;
+    const baseHeight = baseImg.naturalHeight || baseImg.height;
+    const cropSize = Math.min(baseWidth, baseHeight);
+    const cropX = Math.round((baseWidth - cropSize) / 2);
+    const cropY = Math.round((baseHeight - cropSize) / 2);
+
+    const canvas = document.createElement('canvas');
+    canvas.width = cropSize;
+    canvas.height = cropSize;
+    const ctx = canvas.getContext('2d');
+
+    // Match the on-screen white background that shows through the margin left
+    // by the zoomed-out subject.
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    const zoom = getPhotoZoom();
+    const drawSize = Math.round(cropSize * zoom.scale);
+    const drawOffsetX = Math.round((cropSize - drawSize) / 2);
+    const drawOffsetY = Math.round((cropSize - drawSize) / 2 + cropSize * zoom.marginTop);
+    ctx.drawImage(baseImg, cropX, cropY, cropSize, cropSize, drawOffsetX, drawOffsetY, drawSize, drawSize);
+
+    if (frame) {
+      ctx.drawImage(frame, 0, 0, canvas.width, canvas.height);
+    }
+    if (wm) {
+      const wmW = Math.round(getWatermarkScale(canvas));
+      const wmH = Math.round(wmW * (wm.naturalHeight / wm.naturalWidth));
+      const pad = Math.round(getWatermarkPadding(canvas));
+      ctx.drawImage(wm, canvas.width - wmW - pad, canvas.height - wmH - pad, wmW, wmH);
+    }
+
+    return canvas.toDataURL('image/png');
+  }
+
+  async function getComposedResultImage() {
+    if (!composedResultImageDataUrl && resultImageDataUrl) {
+      composedResultImageDataUrl = await composeFinalImage(resultImageDataUrl);
+    }
+    return composedResultImageDataUrl;
+  }
+
+  // Kick off the (cheap) canvas compose as soon as we have a result, without
+  // waiting for it, so the composed image is normally already cached by the
+  // time the user taps Save.
+  function prewarmComposedResultImage() {
+    getComposedResultImage().catch((err) => {
+      console.warn('Failed to prewarm composed result image.', err);
+    });
+  }
+
+  // Clears everything an attendee left behind (photos, prompt, dialogs).
+  function clearAttendeeState() {
+    generationToken += 1;
+    capturedImageDataUrl = null;
+    resultImageDataUrl = null;
+    composedResultImageDataUrl = null;
+    resultVariants = [];
+    selectedVariantIndex = 0;
+    setGenerateBusy(false);
+    cancelCountdown();
+    cancelAnimationFrame(revealFrame);
+    capturedPhoto.src = '';
+    resultPhoto.src = '';
+    resultBefore.removeAttribute('src');
+    resultBefore.hidden = true;
+    compareHandle.hidden = true;
+    variantPicker.innerHTML = '';
+    promptInput.value = '';
+    delete promptInput.dataset.speechBase;
+    if (recognition && isListening) {
+      recognition.stop();
+    }
+    selectPreset(null);
+    hideSaveModal();
+    hideStillThere();
+    closeOperatorDialogs();
+    saveError.hidden = true;
+  }
+
+  function startOver() {
+    clearAttendeeState();
+    enterAttract();
+  }
+
+  // Used by both "Back to Edit" (generation failure) and "Back"
+  // (unsatisfying result): returns to the prompt screen with the same
+  // captured photo and the last-used prompt still populated and editable,
+  // instead of forcing a full retake.
+  function backToPromptScreen() {
+    setGenerateBusy(false);
+    promptError.hidden = true;
+    capturedPhoto.src = capturedImageDataUrl || '';
+    showScreen('prompt');
+  }
+
+  async function saveResult() {
+    if (!resultImageDataUrl || !currentSessionCode) return;
+    btnSave.disabled = true;
+    saveError.hidden = true;
+    try {
+      const composed = (await getComposedResultImage()) || resultImageDataUrl;
+      const { mimeType, base64 } = dataUrlToParts(composed);
+      const res = await fetch('/api/photos', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Session-Code': currentSessionCode || '',
+        },
+        body: JSON.stringify({ imageBase64: base64, mimeType, sessionCode: currentSessionCode }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Could not save photo.');
+      }
+      showSaveModal(data.url);
+    } catch (err) {
+      saveError.textContent = err.message || 'Could not save photo. Please try again.';
+      saveError.hidden = false;
+    } finally {
+      btnSave.disabled = false;
+    }
+  }
+
+  function showSaveModal(url) {
+    saveQr.innerHTML = '';
+    if (window.qrcode) {
+      const qr = window.qrcode(0, 'M');
+      qr.addData(url);
+      qr.make();
+      saveQr.innerHTML = qr.createSvgTag({ cellSize: 6, margin: 4 });
+    }
+    saveLink.textContent = url;
+    saveModal.hidden = false;
+    startSaveModalCountdown();
+  }
+
+  function startSaveModalCountdown() {
+    clearSaveModalCountdown();
+    let remaining = Math.round(SAVE_MODAL_RESET_MS / 1000);
+    const render = () => {
+      saveCountdown.textContent = `Starting over for the next person in ${remaining}s\u2026`;
+    };
+    render();
+    saveCountdown.hidden = false;
+    saveModalInterval = setInterval(() => {
+      remaining -= 1;
+      if (remaining >= 0) render();
+    }, 1000);
+    saveModalTimer = setTimeout(startOver, SAVE_MODAL_RESET_MS);
+  }
+
+  function clearSaveModalCountdown() {
+    if (saveModalTimer) clearTimeout(saveModalTimer);
+    if (saveModalInterval) clearInterval(saveModalInterval);
+    saveModalTimer = null;
+    saveModalInterval = null;
+    saveCountdown.hidden = true;
+  }
+
+  function hideSaveModal() {
+    clearSaveModalCountdown();
+    saveModal.hidden = true;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Operator access: 5 quick taps on the top-left hotspot -> PIN -> menu.
+  // ---------------------------------------------------------------------------
+  const HOTSPOT_TAPS = 5;
+  const HOTSPOT_WINDOW_MS = 3000;
+  const PIN_MAX_LENGTH = 12;
+  let hotspotTaps = [];
+  let pinEntry = '';
+  let pinBusy = false;
+
+  operatorHotspot.addEventListener('pointerdown', () => {
+    if (!currentSessionCode) return;
+    const now = Date.now();
+    hotspotTaps = hotspotTaps.filter((t) => now - t < HOTSPOT_WINDOW_MS);
+    hotspotTaps.push(now);
+    if (hotspotTaps.length >= HOTSPOT_TAPS) {
+      hotspotTaps = [];
+      openPinPad();
+    }
+  });
+
+  function renderPin() {
+    pinDisplay.textContent = '\u2022'.repeat(pinEntry.length);
+  }
+
+  function openPinPad() {
+    pinEntry = '';
+    renderPin();
+    pinError.hidden = true;
+    pinModal.hidden = false;
+  }
+
+  function closeOperatorDialogs() {
+    pinModal.hidden = true;
+    adminModal.hidden = true;
+    pinEntry = '';
+  }
+
+  function pressPinKey(key) {
+    if (pinBusy) return;
+    pinError.hidden = true;
+    if (key === 'back') pinEntry = pinEntry.slice(0, -1);
+    else if (key === 'ok') submitPin();
+    else if (/^\d$/.test(key) && pinEntry.length < PIN_MAX_LENGTH) pinEntry += key;
+    renderPin();
+  }
+
+  async function submitPin() {
+    if (!pinEntry || pinBusy) return;
+    pinBusy = true;
+    try {
+      const res = await fetch('/api/operator/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pin: pinEntry }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        closeOperatorDialogs();
+        openAdminMenu();
+        return;
+      }
+      pinError.textContent = data.error || 'Incorrect PIN.';
+      pinError.hidden = false;
+    } catch {
+      pinError.textContent = 'Could not reach the server.';
+      pinError.hidden = false;
+    } finally {
+      pinBusy = false;
+      pinEntry = '';
+      renderPin();
+    }
+  }
+
+  pinPad.addEventListener('click', (e) => {
+    const key = e.target.closest('.pin-key');
+    if (key) pressPinKey(key.dataset.key);
+  });
+  btnPinCancel.addEventListener('click', closeOperatorDialogs);
+  document.addEventListener('keydown', (e) => {
+    if (pinModal.hidden) return;
+    if (/^\d$/.test(e.key)) pressPinKey(e.key);
+    else if (e.key === 'Backspace') pressPinKey('back');
+    else if (e.key === 'Enter') pressPinKey('ok');
+    else if (e.key === 'Escape') closeOperatorDialogs();
+  });
+
+  function updateAdminMenu() {
+    const shell = window.kioskShell;
+    btnAdminFullscreen.hidden = !shell || !shell.canFullscreen();
+    btnAdminFullscreen.textContent = shell && shell.isFullscreen() ? 'Exit fullscreen' : 'Enter fullscreen';
+    btnAdminSound.textContent = `Sound: ${muted ? 'off' : 'on'}`;
+  }
+
+  function openAdminMenu() {
+    updateAdminMenu();
+    adminModal.hidden = false;
+  }
+
+  btnAdminChangeSession.addEventListener('click', () => {
+    clearAttendeeState();
+    writeSetting(STORAGE_KEYS.sessionCode, null);
+    showSessionLogin();
+  });
+  btnAdminFullscreen.addEventListener('click', () => {
+    const shell = window.kioskShell;
+    if (!shell) return;
+    (shell.isFullscreen() ? shell.exitFullscreen() : shell.enterFullscreen()).then(updateAdminMenu);
+  });
+  btnAdminSound.addEventListener('click', () => {
+    muted = !muted;
+    writeSetting(STORAGE_KEYS.muted, muted ? '1' : null);
+    if (!muted) {
+      unlockAudio();
+      playBeep();
+    }
+    updateAdminMenu();
+  });
+  btnAdminReload.addEventListener('click', () => window.location.reload());
+  btnAdminClose.addEventListener('click', closeOperatorDialogs);
+
+  btnTakePhoto.addEventListener('click', startCountdown);
+  btnRetake.addEventListener('click', () => showScreen('camera'));
+  btnGenerate.addEventListener('click', generate);
+  btnStartOver.addEventListener('click', startOver);
+  btnRegenerate.addEventListener('click', backToPromptScreen);
+  btnSave.addEventListener('click', saveResult);
+  btnErrorBack.addEventListener('click', backToPromptScreen);
+  btnErrorStartOver.addEventListener('click', startOver);
+  btnSaveModalClose.addEventListener('click', hideSaveModal);
+  document.getElementById('btn-still-here').addEventListener('click', resetIdleTimer);
+
+  window.addEventListener('beforeunload', stopCamera);
+
+  // Init
+  renderPresetChips();
+  updatePromptCount();
+  restoreSession();
+})();

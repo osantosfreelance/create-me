@@ -1,0 +1,20 @@
+{
+  "default": {
+    "attractShowsRecentPhotos": true,
+    "samples": [],
+    "presets": [
+      { "id": "superhero", "label": "Superhero", "emoji": "🦸", "prompt": "Turn me into a comic-book superhero with a bold costume (no mask, face fully visible) and a dramatic city skyline behind me" },
+      { "id": "anime", "label": "Anime", "emoji": "🌸", "prompt": "Restyle the photo as a colourful anime illustration with a cherry-blossom background" },
+      { "id": "renaissance", "label": "Renaissance", "emoji": "🖼️", "prompt": "Make it look like a Renaissance oil painting with rich classical clothing and soft painterly light" },
+      { "id": "astronaut", "label": "Astronaut", "emoji": "🚀", "prompt": "Dress me in a sleek astronaut suit with the helmet off and held under my arm, floating in space with Earth in the background" },
+      { "id": "steampunk", "label": "Steampunk", "emoji": "⚙️", "prompt": "Give me a steampunk outfit with brass goggles pushed up on my forehead and a Victorian workshop background" },
+      { "id": "neon", "label": "Neon city", "emoji": "🌃", "prompt": "Put me in a rainy cyberpunk street at night lit by pink and blue neon signs" },
+      { "id": "cartoon", "label": "3D cartoon", "emoji": "🎬", "prompt": "Restyle the photo as a friendly 3D animated movie still with soft studio lighting" },
+      { "id": "viking", "label": "Viking", "emoji": "🛡️", "prompt": "Dress me as a Viking warrior with a fur cloak and a misty fjord background" }
+    ],
+    "photoZoom": { "scale": 0.75, "marginTop": 0.06 }
+  },
+  "sessions": {
+    "1": {}
+  }
+}

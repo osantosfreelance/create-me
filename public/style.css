@@ -1,0 +1,897 @@
+:root {
+  --accent: #7c3aed;
+  --accent-dark: #6d28d9;
+  --primary: #1e293b;
+  --primary-dark: #0f172a;
+  --white: #ffffff;
+  --off-white: #f5f5f5;
+  --muted: #64748b;
+  --border: rgba(30, 41, 59, 0.15);
+  --surface: #f1f5f9;
+  font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+
+html {
+  height: 100%;
+}
+
+body {
+  /* Flex column so the footer sits directly below the content and the page
+     is exactly viewport-height when there is little to show — otherwise
+     `min-height: 100vh` on the main element plus the footer always adds up
+     to more than one screen and forces a pointless scroll. */
+  min-height: 100%;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--accent);
+  color: var(--primary);
+  /* Kiosk UI: panning is fine, pinch- and double-tap-zoom are not.
+     Enforced further in no-zoom.js for browsers that ignore this. */
+  touch-action: pan-x pan-y;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+#app {
+  flex: 1 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 16px 16px;
+  background: var(--accent);
+  /* Height the instruction bar steals from the square photo stage. Measured and
+     set by app.js whenever the bar resizes, so the stage stays correct at every
+     breakpoint and however many lines the active step's hint wraps to. */
+  --progress-bar-h: 0px;
+}
+
+.app-header {
+  text-align: center;
+  margin-bottom: 20px;
+  width: 100%;
+}
+.app-header h1 {
+  margin: 0;
+  font-size: 2.4rem;
+  font-weight: 800;
+  color: var(--accent);
+}
+.tagline {
+  color: var(--muted);
+  margin: 6px 0 0;
+  font-size: 0.95rem;
+}
+
+.app-header--compact {
+  margin-bottom: 16px;
+  padding-bottom: 12px;
+}
+.app-header--compact h1 {
+  font-size: 1.4rem;
+}
+
+.screen {
+  /* Height everything other than the square photo stage needs on this screen
+     (header, controls, footer, padding). The stage is capped to the leftover
+     viewport height so the buttons below it stay reachable without scrolling.
+     Overridden per screen below because each has a different amount of chrome. */
+  --stage-chrome: 300px;
+  --stage-extra: 0px;
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  max-width: 720px;
+  background: var(--white);
+  border: none;
+  border-radius: 20px;
+  padding: 0 24px 28px;
+  box-shadow: 0 20px 60px rgba(30, 41, 59,0.22), 0 2px 8px rgba(0,0,0,0.1);
+}
+.screen.active { display: flex; }
+
+#screen-prompt { --stage-chrome: 392px; }
+#screen-result { --stage-chrome: 265px; }
+/* Screens that gained kiosk controls: the preset chip row and the
+   variant picker each take a row of their own below the stage. */
+#screen-prompt.has-presets { --stage-chrome: 444px; }
+#screen-result.has-extras { --stage-chrome: 340px; }
+#screen-attract { --stage-chrome: 300px; }
+
+.video-wrap, .preview-wrap {
+  width: 100%;
+  /* Because the stage is square, capping its width also caps its height.
+     The vh rule is a fallback for browsers without svh; svh is the one that
+     matters on mobile, where it excludes the retractable browser UI. */
+  max-width: calc(100vh - var(--stage-chrome) - var(--stage-extra) - var(--progress-bar-h));
+  max-width: calc(100svh - var(--stage-chrome) - var(--stage-extra) - var(--progress-bar-h));
+  aspect-ratio: 1;
+  margin-inline: auto;
+  background: var(--white);
+  overflow: hidden;
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 20px;
+  border: none;
+}
+
+video, #captured-photo, #result-stack {
+  /* Zoom out so the subject has margin before the photo-frame's border,
+     instead of running edge-to-edge and getting cut off/overlapped by it
+     (most noticeable on full-body shots). The frame's transparent window
+     isn't vertically centered in the square (it sits lower), so instead of
+     a symmetric transform: scale() we size the element smaller and shift
+     it down with margin-top — this container is always square, so a %
+     margin-top (based on width) equals the same fraction of height.
+     Defaults below; per-session values come from "photoZoom" in
+     config/kiosk.json (set as custom properties on #app by app.js, which
+     uses the same values for exported images). */
+  width: calc(var(--photo-zoom-scale, 0.75) * 100%);
+  height: calc(var(--photo-zoom-scale, 0.75) * 100%);
+  margin-top: calc(var(--photo-zoom-margin-top, 0.06) * 100%);
+  object-fit: cover;
+  display: block;
+}
+
+/* Only the live preview is mirrored — a selfie view that moves the opposite
+   way to the subject is disorienting. The capture itself is already mirrored
+   in takePhoto(), so the still images must NOT be flipped again here. */
+video {
+  transform: scaleX(-1);
+}
+
+.photo-frame {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.preview-watermark {
+  position: absolute;
+  right: 2%;
+  bottom: 2%;
+  z-index: 2;
+  width: 18%;
+  height: auto;
+  pointer-events: none;
+}
+
+.controls {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+.btn {
+  font-size: 1.05rem;
+  padding: 12px 28px;
+  border-radius: 999px;
+  border: none;
+  cursor: pointer;
+  font-weight: 700;
+  transition: transform 0.1s ease, opacity 0.2s ease, background 0.15s ease;
+}
+.btn:active { transform: scale(0.97); }
+.btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
+.btn-primary {
+  background: var(--accent);
+  color: var(--white);
+  box-shadow: 0 4px 14px rgba(124, 58, 237,0.4);
+}
+.btn-primary:hover:not(:disabled) {
+  background: var(--accent-dark);
+  box-shadow: 0 4px 18px rgba(124, 58, 237,0.55);
+}
+
+.btn-secondary {
+  background: var(--primary);
+  color: var(--white);
+  box-shadow: 0 4px 14px rgba(30, 41, 59,0.25);
+}
+.btn-secondary:hover:not(:disabled) { background: var(--primary-dark); }
+
+label {
+  align-self: flex-start;
+  margin-bottom: 8px;
+  color: var(--primary);
+  font-weight: 600;
+  font-size: 0.88rem;
+}
+
+.prompt-input-wrap {
+  width: 100%;
+  position: relative;
+  margin-bottom: 20px;
+}
+
+.prompt-input-wrap textarea {
+  width: 100%;
+  margin-bottom: 0;
+  padding-right: 60px;
+}
+
+.btn-mic {
+  position: absolute;
+  bottom: 10px;
+  right: 10px;
+  width: 42px;
+  height: 42px;
+  padding: 0;
+  border-radius: 50%;
+  font-size: 1.2rem;
+  background: var(--accent);
+  color: var(--white);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  cursor: pointer;
+  transition: background 0.2s ease, transform 0.1s ease;
+  box-shadow: 0 2px 8px rgba(124, 58, 237,0.4);
+}
+.btn-mic:active { transform: scale(0.93); }
+.btn-mic--recording {
+  background: #c0392b;
+  animation: mic-pulse 1s ease-in-out infinite;
+}
+
+@keyframes mic-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(192,57,43,0.5); }
+  50%       { box-shadow: 0 0 0 10px rgba(192,57,43,0); }
+}
+
+textarea {
+  width: 100%;
+  min-height: 90px;
+  border-radius: 10px;
+  border: 2px solid var(--border);
+  background: var(--off-white);
+  color: var(--primary);
+  padding: 12px;
+  font-size: 1rem;
+  resize: vertical;
+  outline: none;
+  transition: border-color 0.2s;
+}
+textarea:focus { border-color: var(--accent); }
+
+.error-text {
+  color: #c0392b;
+  margin-top: 12px;
+  text-align: center;
+  font-weight: 600;
+}
+
+.hint-text {
+  color: var(--muted);
+  font-size: 0.85rem;
+  align-self: flex-end;
+  margin: -12px 0 16px;
+}
+.hint-text.over-limit { color: #c0392b; }
+
+/* ---------------------------------------------------------------------------
+   Instruction / progress bar.
+   Sits above the screen card so an unattended attendee always sees what to do
+   now and what comes next. Only the current step shows its hint line, which
+   keeps the bar short enough not to squeeze the square photo stage.
+   --------------------------------------------------------------------------- */
+
+.progress-bar {
+  width: 100%;
+  max-width: 720px;
+  margin: 0 auto 14px;
+}
+.progress-bar[hidden] { display: none; }
+
+.progress-steps {
+  list-style: none;
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  margin: 0;
+  padding: 10px 12px;
+  background: rgba(255, 255, 255, 0.92);
+  border-radius: 14px;
+  box-shadow: 0 6px 20px rgba(30, 41, 59, 0.18);
+}
+
+.progress-step {
+  flex: 1 1 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 6px 8px;
+  border-radius: 10px;
+  color: var(--muted);
+  transition: background-color 0.2s, color 0.2s;
+}
+
+.progress-num {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.85rem;
+  font-weight: 800;
+  background: var(--surface);
+  color: var(--muted);
+}
+
+.progress-text {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  line-height: 1.25;
+}
+
+.progress-label {
+  font-size: 0.88rem;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Only the active step explains itself — four hints at once is noise. */
+.progress-hint {
+  display: none;
+  font-size: 0.75rem;
+  font-weight: 500;
+}
+
+.progress-step.is-done {
+  color: var(--primary);
+}
+.progress-step.is-done .progress-num {
+  background: var(--primary);
+  color: var(--white);
+}
+
+.progress-step.is-current {
+  background: rgba(124, 58, 237, 0.12);
+  color: var(--primary);
+  /* The active step carries a hint line, so give it extra width to wrap less. */
+  flex-grow: 1.8;
+}
+.progress-step.is-current .progress-num {
+  background: var(--accent);
+  color: var(--white);
+}
+.progress-step.is-current .progress-label { color: var(--accent); }
+.progress-step.is-current .progress-hint { display: block; }
+
+.save-screen-hint {
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--primary);
+  margin: 0 0 12px;
+}
+
+#save-countdown {
+  align-self: center;
+  margin: 0 0 14px;
+}
+
+.spinner {
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  border: 6px solid var(--surface);
+  border-top-color: var(--accent);
+  animation: spin 0.9s linear infinite;
+  margin-bottom: 20px;
+}
+
+@keyframes spin { to { transform: rotate(360deg); } }
+
+.session-code-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 40px auto;
+  width: 100%;
+  max-width: 300px;
+}
+
+.session-code-form input {
+  padding: 12px 16px;
+  font-size: 1rem;
+  border: 2px solid var(--border);
+  border-radius: 8px;
+  background: var(--white);
+  color: var(--primary);
+  transition: border-color 0.2s;
+}
+
+.session-code-form input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(124, 58, 237, 0.1);
+}
+
+.app-footer {
+  color: rgba(255,255,255,0.75);
+  font-size: 0.78rem;
+  padding: 16px 0 8px;
+  text-align: center;
+}
+
+.modal-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(15, 23, 42, 0.55);
+}
+.modal-overlay[hidden] { display: none; }
+
+.modal-box {
+  background: var(--white);
+  color: var(--primary);
+  border-radius: 20px;
+  padding: 28px 24px;
+  max-width: 360px;
+  width: 100%;
+  text-align: center;
+  box-shadow: 0 12px 40px rgba(0,0,0,0.35);
+}
+
+.modal-box h2 {
+  margin: 0 0 16px;
+  font-size: 1.3rem;
+}
+
+.save-qr {
+  display: flex;
+  justify-content: center;
+  margin: 0 0 16px;
+}
+
+.save-qr svg {
+  width: 220px;
+  height: 220px;
+}
+
+.save-link {
+  font-size: 0.85rem;
+  color: var(--muted);
+  word-break: break-all;
+  margin: 0 0 20px;
+}
+
+/* ---------------------------------------------------------------------------
+   Kiosk shell: no selection/callouts, auto-hidden cursor, operator hotspot.
+   --------------------------------------------------------------------------- */
+body.kiosk {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+body.kiosk input,
+body.kiosk textarea {
+  -webkit-user-select: text;
+  user-select: text;
+}
+html.cursor-hidden,
+html.cursor-hidden * { cursor: none !important; }
+
+.operator-hotspot {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 64px;
+  height: 64px;
+  z-index: 300;
+  background: transparent;
+}
+
+.btn-xl {
+  font-size: 1.5rem;
+  padding: 18px 48px;
+}
+
+/* ---------------------------------------------------------------------------
+   Attract screen.
+   --------------------------------------------------------------------------- */
+#screen-attract { cursor: pointer; }
+
+.attract-slide {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0;
+  transition: opacity 0.9s ease;
+}
+.attract-slide.is-visible { opacity: 1; }
+
+.attract-placeholder {
+  font-size: 4rem;
+  animation: attract-pulse 2.4s ease-in-out infinite;
+}
+/* Saved photos already have the frame baked in. */
+.attract-stage.has-slide .attract-placeholder,
+.attract-stage.has-slide .attract-frame { display: none; }
+
+.attract-caption {
+  position: absolute;
+  left: 50%;
+  bottom: 4%;
+  z-index: 2;
+  transform: translateX(-50%);
+  padding: 4px 14px;
+  border-radius: 999px;
+  background: rgba(30, 41, 59, 0.8);
+  color: var(--white);
+  font-size: 0.85rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.attract-cta {
+  animation: attract-pulse 2.4s ease-in-out infinite;
+  box-shadow: 0 8px 24px rgba(124, 58, 237, 0.35);
+}
+
+.attract-steps {
+  margin: 14px 0 0;
+  color: var(--muted);
+  font-size: 0.95rem;
+  text-align: center;
+}
+
+@keyframes attract-pulse {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.05); }
+}
+
+/* ---------------------------------------------------------------------------
+   Capture countdown and flash.
+   --------------------------------------------------------------------------- */
+.countdown-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+.countdown-overlay[hidden] { display: none; }
+
+.countdown-number {
+  font-size: clamp(5rem, 22vmin, 11rem);
+  font-weight: 900;
+  color: var(--white);
+  text-shadow: 0 4px 24px rgba(30, 41, 59, 0.6);
+}
+.countdown-number.is-ticking { animation: countdown-tick 1s ease-out; }
+
+@keyframes countdown-tick {
+  0% { transform: scale(1.6); opacity: 0; }
+  20% { transform: scale(1); opacity: 1; }
+  80% { opacity: 1; }
+  100% { transform: scale(0.85); opacity: 0.2; }
+}
+
+.camera-flash {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  background: var(--white);
+  opacity: 0;
+  pointer-events: none;
+}
+.camera-flash.is-flashing { animation: camera-flash 0.5s ease-out; }
+
+@keyframes camera-flash {
+  0% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
+/* ---------------------------------------------------------------------------
+   Style presets.
+   --------------------------------------------------------------------------- */
+.preset-section {
+  width: 100%;
+  margin-bottom: 12px;
+}
+.preset-section[hidden] { display: none; }
+
+.preset-title {
+  margin: 0 0 6px;
+  font-weight: 700;
+  font-size: 0.95rem;
+}
+
+.preset-chips {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 2px 2px 6px;
+  scrollbar-width: thin;
+  -webkit-overflow-scrolling: touch;
+}
+
+.preset-chip {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  border-radius: 999px;
+  border: 2px solid var(--border);
+  background: var(--off-white);
+  color: var(--primary);
+  font: inherit;
+  font-size: 0.95rem;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.preset-chip.is-selected {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--white);
+}
+
+/* ---------------------------------------------------------------------------
+   Result: before/after compare and variant picker.
+   --------------------------------------------------------------------------- */
+.result-stack {
+  --compare: 0%;
+  position: relative;
+}
+.result-stack img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.result-before {
+  clip-path: inset(0 calc(100% - var(--compare)) 0 0);
+}
+.result-before[hidden] { display: none; }
+
+.compare-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: var(--compare);
+  z-index: 3;
+  width: 3px;
+  margin-left: -1.5px;
+  background: var(--white);
+  box-shadow: 0 0 6px rgba(0, 0, 0, 0.4);
+  pointer-events: none;
+}
+.compare-handle[hidden] { display: none; }
+
+.compare-grip {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: var(--white);
+  color: var(--primary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 900;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+}
+
+#result-stage.can-compare {
+  cursor: ew-resize;
+  touch-action: none;
+}
+
+.result-extras {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  margin: -6px 0 12px;
+}
+.result-extras[hidden] { display: none; }
+
+.result-extras-hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.85rem;
+  text-align: center;
+}
+
+.variant-picker {
+  display: flex;
+  gap: 10px;
+}
+.variant-picker[hidden] { display: none; }
+
+.variant-option {
+  width: 64px;
+  height: 64px;
+  padding: 0;
+  border-radius: 12px;
+  border: 3px solid var(--border);
+  overflow: hidden;
+  background: var(--off-white);
+  cursor: pointer;
+}
+.variant-option img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.variant-option.is-selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(124, 58, 237, 0.25);
+}
+
+/* ---------------------------------------------------------------------------
+   Operator PIN pad and admin menu.
+   --------------------------------------------------------------------------- */
+.modal-overlay--operator {
+  z-index: 200;
+  background: rgba(10, 10, 40, 0.8);
+}
+
+.pin-display {
+  min-height: 2.2rem;
+  margin-bottom: 12px;
+  font-size: 2rem;
+  letter-spacing: 0.4em;
+}
+
+.pin-pad {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.pin-key {
+  padding: 14px 0;
+  border-radius: 14px;
+  border: 2px solid var(--border);
+  background: var(--off-white);
+  color: var(--primary);
+  font: inherit;
+  font-size: 1.4rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.pin-key--muted { color: var(--muted); }
+.pin-key--ok {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--white);
+}
+
+.admin-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.admin-actions .btn[hidden] { display: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  .attract-placeholder,
+  .attract-cta,
+  .countdown-number.is-ticking { animation: none; }
+  .attract-slide { transition: none; }
+  .camera-flash.is-flashing { animation-duration: 0.2s; }
+}
+
+/* ---------------------------------------------------------------------------
+   Responsive compaction.
+   The kiosk runs on anything from a phone to a 1080p tablet in a stand, so the
+   chrome around the square photo stage shrinks on short viewports and the
+   stage reclaims the space. --stage-chrome is lowered in step with it, and
+   raised on narrow viewports where the result screen's four buttons wrap onto
+   a second row.
+   --------------------------------------------------------------------------- */
+
+@media (max-width: 560px) {
+  /* The result screen's four buttons wrap onto a second row down here, and
+     the prompt screen's label wraps onto two lines. --stage-extra is additive
+     so it composes with whichever --stage-chrome the height queries picked. */
+  #screen-result { --stage-extra: 60px; }
+  #screen-prompt { --stage-extra: 24px; }
+
+  /* Four labels do not fit side by side: keep only the active step's text and
+     let the rest collapse to numbered dots. */
+  .progress-step { flex: 0 0 auto; padding: 4px 6px; }
+  .progress-step.is-current { flex: 1 1 auto; }
+  .progress-step:not(.is-current) .progress-text { display: none; }
+  .progress-steps { gap: 4px; justify-content: flex-start; }
+}
+
+@media (max-width: 400px) {
+  .progress-step.is-current .progress-hint { font-size: 0.7rem; }
+}
+
+@media (max-height: 820px) {
+  .screen { --stage-chrome: 220px; }
+  #screen-prompt { --stage-chrome: 336px; }
+  #screen-result { --stage-chrome: 190px; }
+  #screen-prompt.has-presets { --stage-chrome: 388px; }
+  #screen-result.has-extras { --stage-chrome: 265px; }
+  #screen-attract { --stage-chrome: 230px; }
+  .attract-cta { font-size: 1.3rem; padding: 14px 40px; }
+  .app-header { margin-bottom: 12px; }
+  .app-header h1 { font-size: 1.9rem; }
+  .tagline { font-size: 0.85rem; margin-top: 4px; }
+  .app-header--compact { margin-bottom: 10px; padding-bottom: 8px; }
+  .app-header--compact h1 { font-size: 1.2rem; }
+  .video-wrap, .preview-wrap { margin-bottom: 14px; }
+  .screen { padding-bottom: 20px; }
+  .btn { font-size: 1rem; padding: 10px 22px; }
+  textarea { min-height: 76px; }
+  .app-footer { padding: 10px 0 6px; }
+
+  .progress-bar { margin-bottom: 10px; }
+  .progress-steps { padding: 8px 10px; }
+  .progress-num { width: 23px; height: 23px; font-size: 0.78rem; }
+  .progress-label { font-size: 0.82rem; }
+  .progress-hint { font-size: 0.7rem; }
+}
+
+@media (max-height: 640px) {
+  .screen { --stage-chrome: 165px; }
+  #screen-prompt { --stage-chrome: 260px; }
+  #screen-result { --stage-chrome: 135px; }
+  #screen-prompt.has-presets { --stage-chrome: 312px; }
+  #screen-result.has-extras { --stage-chrome: 210px; }
+  #screen-attract { --stage-chrome: 170px; }
+  .attract-cta { font-size: 1.1rem; padding: 10px 30px; }
+  .attract-steps { display: none; }
+  .preset-chip { padding: 6px 12px; font-size: 0.85rem; }
+  .variant-option { width: 48px; height: 48px; }
+  #app { padding: 8px 12px; }
+  .app-header { margin-bottom: 8px; }
+  .app-header h1 { font-size: 1.5rem; }
+  .tagline { font-size: 0.78rem; }
+  .app-header--compact { margin-bottom: 6px; padding-bottom: 4px; }
+  .app-header--compact h1 { font-size: 1rem; }
+  .video-wrap, .preview-wrap { margin-bottom: 10px; }
+  .screen { padding: 0 14px 14px; }
+  .btn { font-size: 0.92rem; padding: 8px 18px; }
+  label { font-size: 0.8rem; margin-bottom: 4px; }
+  textarea { min-height: 58px; font-size: 0.92rem; }
+  .hint-text { font-size: 0.75rem; margin: -10px 0 10px; }
+  .app-footer { font-size: 0.7rem; padding: 6px 0 4px; }
+
+  .progress-bar { margin-bottom: 8px; }
+  .progress-steps { padding: 6px 8px; border-radius: 12px; }
+  .progress-step { padding: 2px 6px; }
+  .progress-num { width: 20px; height: 20px; font-size: 0.72rem; }
+  .progress-label { font-size: 0.76rem; }
+  .progress-hint { font-size: 0.66rem; }
+}

@@ -1,0 +1,409 @@
+/* Styles specific to the operator portal (public/portal.html).
+   Loaded alongside the main style.css so it shares the same design tokens
+   (--accent, --primary, .screen/.btn/etc.) defined there. */
+
+#portal-app {
+  flex: 1 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 24px 16px 16px;
+  background: var(--accent);
+}
+
+/* The portal runs full-screen on a display next to the kiosk, which may be
+   mounted either way up, so nothing here keys off orientation: the gallery
+   simply drops the centred 720px card, fills the viewport in both axes, and
+   sizes its tiles fluidly from the smaller viewport edge (vmin) so a portrait
+   screen gets the same comfortably large, scannable thumbnails a landscape one
+   does. The login screen keeps the default centred card. */
+#portal-app {
+  flex: 1 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: clamp(10px, 1.6vmin, 24px) clamp(12px, 2vmin, 32px);
+  background: var(--accent);
+}
+
+#screen-gallery {
+  max-width: none;
+  width: 100%;
+  flex: 1 1 auto;
+  border-radius: 16px;
+  padding: 0 clamp(14px, 2.4vmin, 32px) clamp(16px, 2.4vmin, 28px);
+}
+
+#screen-gallery.active {
+  display: flex;
+}
+
+#screen-gallery .app-header {
+  margin-bottom: clamp(10px, 1.8vmin, 20px);
+}
+
+#screen-gallery .app-header h1 {
+  font-size: clamp(1.6rem, 4vmin, 3rem);
+}
+
+#screen-gallery .tagline {
+  font-size: clamp(0.9rem, 1.9vmin, 1.3rem);
+  max-width: 70ch;
+  margin-inline: auto;
+}
+
+#screen-gallery .gallery-grid {
+  flex: 1 1 auto;
+  align-content: start;
+}
+
+.gallery-controls {
+  margin-bottom: 16px;
+}
+
+.gallery-grid {
+  display: grid;
+  /* auto-fill + a vmin-based floor: columns grow with the screen instead of
+     leaving a half-empty grid of small tiles on a big display. */
+  grid-template-columns: repeat(auto-fill, minmax(clamp(150px, 20vmin, 300px), 1fr));
+  gap: clamp(10px, 1.6vmin, 24px);
+  width: 100%;
+}
+
+.gallery-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  background: var(--off-white);
+  border-radius: 12px;
+  padding: 10px;
+  text-decoration: none;
+  border: none;
+  font: inherit;
+  width: 100%;
+  cursor: pointer;
+}
+
+.gallery-item img {
+  width: 100%;
+  aspect-ratio: 1;
+  object-fit: cover;
+  border-radius: 8px;
+  display: block;
+}
+
+.gallery-item-footer {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+}
+
+/* Scan-ready shortcut to the photo, so an attendee can scan the code straight
+   from the grid without opening the enlarged view first. Sized from vmin so it
+   stays a usable scan target on a big screen in either orientation. */
+.gallery-item-qr {
+  display: block;
+  flex: none;
+  width: clamp(52px, 7vmin, 96px);
+  height: clamp(52px, 7vmin, 96px);
+  background: var(--white);
+  border-radius: 4px;
+}
+
+.gallery-item-qr svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.gallery-item .gallery-item-label {
+  font-size: clamp(0.78rem, 1.5vmin, 1.05rem);
+  color: var(--muted);
+  font-weight: 600;
+}
+
+/* The enlarged code is scanned from further away than the kiosk's, so let it
+   grow with the display instead of staying at style.css's fixed 220px. */
+.modal-box {
+  max-width: min(520px, 92vw);
+}
+
+.modal-box .save-qr svg {
+  width: clamp(220px, 34vmin, 420px);
+  height: auto;
+}
+
+/* Live-connection indicator next to the Refresh button. */
+.connection-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--off-white);
+  align-self: center;
+}
+
+.connection-status::before {
+  content: '';
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.connection-status[data-state='live'] {
+  color: #7ee081;
+}
+
+/* Updates are still automatic, just pulled on an interval because the
+   network blocked the WebSocket upgrade. */
+.connection-status[data-state='polling'] {
+  color: #7ee081;
+}
+
+.connection-status[data-state='connecting'] {
+  color: var(--off-white);
+}
+
+.connection-status[data-state='offline'] {
+  color: #ffd166;
+}
+
+/* .btn is written for <button>; the modal's "Open Image" is an anchor. */
+a.btn {
+  display: inline-block;
+  text-decoration: none;
+  text-align: center;
+}
+
+/* Briefly highlights a photo that arrived over the live connection so the
+   operator can spot it in a grid that is already full of thumbnails. */
+@keyframes gallery-item-flash {
+  from { box-shadow: 0 0 0 3px #7ee081; }
+  to { box-shadow: 0 0 0 3px transparent; }
+}
+
+.gallery-item.is-new {
+  animation: gallery-item-flash 2s ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gallery-item.is-new {
+    animation: none;
+  }
+}
+
+/* ---------------------------------------------------------------------------
+   Gallery item: open button + moderation actions.
+   --------------------------------------------------------------------------- */
+.gallery-item {
+  position: relative;
+  cursor: default;
+}
+
+.gallery-item-open {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 0;
+  border: none;
+  background: none;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  position: relative;
+}
+
+.gallery-item-badge {
+  display: none;
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--primary);
+  color: var(--white);
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+.gallery-item.is-hidden .gallery-item-badge { display: inline-block; }
+.gallery-item.is-hidden img { opacity: 0.4; filter: grayscale(0.7); }
+
+/* Moderation actions only show in Manage mode, so attendees browsing a public
+   portal screen are not one tap away from hiding someone's photo. */
+.gallery-item-actions {
+  display: none;
+  gap: 8px;
+  justify-content: center;
+  width: 100%;
+}
+body.manage-mode .gallery-item-actions { display: flex; }
+
+.btn-small {
+  font-size: 0.85rem;
+  padding: 6px 14px;
+}
+
+.btn-ghost {
+  background: transparent;
+  color: var(--primary);
+  border: 2px solid var(--border);
+}
+.btn-ghost[aria-pressed='true'] {
+  background: var(--primary);
+  color: var(--white);
+  border-color: var(--primary);
+}
+
+.btn-danger {
+  background: #c62828;
+  color: var(--white);
+}
+.btn-danger:hover:not(:disabled) { background: #a51f1f; }
+
+.delete-modal-photo {
+  display: block;
+  width: 140px;
+  height: 140px;
+  object-fit: cover;
+  border-radius: 10px;
+  margin: 0 auto 12px;
+}
+
+/* ---------------------------------------------------------------------------
+   Wall mode: full-screen slideshow with a big QR code.
+   --------------------------------------------------------------------------- */
+body.wall-mode { overflow: hidden; }
+
+.wall {
+  position: fixed;
+  inset: 0;
+  z-index: 150;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(16px, 4vmin, 64px);
+  padding: clamp(16px, 4vmin, 56px);
+  background: var(--accent);
+}
+.wall[hidden] { display: none; }
+
+/* Landscape: photo left, QR right. Portrait: stacked. */
+@media (orientation: portrait) {
+  .wall { flex-direction: column; }
+}
+
+.wall-stage {
+  position: relative;
+  flex: 0 1 auto;
+  width: min(80vmin, 100%);
+  aspect-ratio: 1;
+  border-radius: 20px;
+  overflow: hidden;
+  background: var(--white);
+  box-shadow: 0 20px 60px rgba(30, 41, 59, 0.3);
+}
+
+.wall-photo {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.wall-photo[hidden] { display: none; }
+.wall-photo.is-entering { animation: wall-enter 0.8s ease-out; }
+
+@keyframes wall-enter {
+  from { opacity: 0; transform: scale(1.03); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+.wall-badge {
+  position: absolute;
+  top: 4%;
+  left: 4%;
+  padding: 8px 20px;
+  border-radius: 999px;
+  background: var(--primary);
+  color: var(--white);
+  font-size: clamp(1rem, 3vmin, 2rem);
+  font-weight: 900;
+  animation: wall-badge 1.2s ease-in-out infinite alternate;
+}
+.wall-badge[hidden] { display: none; }
+
+@keyframes wall-badge {
+  from { transform: scale(1); }
+  to { transform: scale(1.08); }
+}
+
+.wall-side {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: clamp(8px, 2vmin, 24px);
+  color: var(--white);
+  text-align: center;
+  max-width: 40ch;
+}
+
+.wall-title {
+  margin: 0;
+  font-size: clamp(2rem, 7vmin, 5rem);
+  letter-spacing: 0.04em;
+}
+
+.wall-qr {
+  background: var(--white);
+  border-radius: 16px;
+  padding: 12px;
+  line-height: 0;
+}
+.wall-qr:empty { display: none; }
+.wall-qr svg {
+  width: clamp(160px, 30vmin, 360px);
+  height: auto;
+}
+
+.wall-scan {
+  margin: 0;
+  font-size: clamp(1rem, 3vmin, 2rem);
+  font-weight: 700;
+}
+.wall-scan[hidden] { display: none; }
+
+/* Faded until hovered/focused so it doesn't distract on the big screen,
+   but still a generous touch target. */
+.wall-exit {
+  position: fixed;
+  top: 12px;
+  right: 12px;
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  border: none;
+  background: rgba(0, 0, 0, 0.25);
+  color: var(--white);
+  font-size: 2rem;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0.15;
+  transition: opacity 0.2s;
+}
+.wall-exit:hover,
+.wall-exit:focus-visible { opacity: 1; }
+
+@media (prefers-reduced-motion: reduce) {
+  .wall-photo.is-entering,
+  .wall-badge { animation: none; }
+}
+
+.wall.is-empty .wall-stage,
+.wall.is-empty .wall-scan:not(#wall-empty) { display: none; }

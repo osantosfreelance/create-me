@@ -1,0 +1,36 @@
+FROM node:20-alpine
+
+WORKDIR /app
+
+# Install dependencies first for better layer caching.
+COPY package.json package-lock.json* ./
+RUN npm install --omit=dev
+
+COPY server ./server
+COPY public ./public
+COPY config ./config
+
+RUN apk add --no-cache openssl && \
+    mkdir -p /app/server && \
+    openssl req -x509 -newkey rsa:2048 -nodes \
+      -keyout /app/server/key.pem \
+      -out /app/server/cert.pem \
+      -days 3650 \
+      -subj "/CN=create-me" \
+      -addext "subjectAltName=IP:0.0.0.0,DNS:localhost" && \
+    chmod 644 /app/server/cert.pem && \
+    chmod 640 /app/server/key.pem
+
+# Run as a non-root user. /data holds photos an attendee explicitly saved and
+# is backed by a volume (see docker-compose.yml) so they survive restarts.
+RUN addgroup -S appgroup && adduser -S appuser -G appgroup
+RUN mkdir -p /data && \
+    chown appuser:appgroup /app/server/cert.pem /app/server/key.pem /data
+USER appuser
+
+ENV PORT=3000
+ENV container=docker
+ENV DATA_DIR=/data
+EXPOSE 3000
+
+CMD ["node", "server/index.js"]

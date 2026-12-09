@@ -1,0 +1,72 @@
+:root {
+  --accent: #7c3aed;
+  --accent-dark: #6d28d9;
+  --primary: #1e293b;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  min-height: 100%;
+  background: #0d0d2b;
+  color: #fff;
+  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+}
+
+.viewer {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+  max-width: 720px;
+  margin: 0 auto;
+  padding: max(16px, env(safe-area-inset-top)) 16px max(24px, env(safe-area-inset-bottom));
+}
+
+h1 {
+  margin: 4px 0 0;
+  font-size: 1.25rem;
+  font-weight: 700;
+  text-align: center;
+}
+
+#photo {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 12px;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
+  /* Allow the native long-press "Save image" menu on mobile. */
+  -webkit-touch-callout: default;
+}
+
+.save-btn {
+  width: 100%;
+  max-width: 420px;
+  min-height: 56px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  font: inherit;
+  font-size: 1.15rem;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: 0 4px 16px rgba(124, 58, 237, 0.4);
+}
+
+.save-btn:hover { background: var(--accent-dark); }
+.save-btn:active { transform: scale(0.98); }
+.save-btn:disabled { opacity: 0.6; cursor: progress; }
+.save-btn:focus-visible { outline: 3px solid #fff; outline-offset: 3px; }
+
+.hint, .status {
+  margin: 0;
+  max-width: 420px;
+  font-size: 0.9rem;
+  text-align: center;
+  color: rgba(255, 255, 255, 0.75);
+}
+
+.status:empty { display: none; }

@@ -1,0 +1,36 @@
+services:
+  create-me:
+    build: .
+    image: create-me:latest
+    container_name: create-me
+    ports:
+      - "3000:3000"
+    environment:
+      - VERTEX_PROJECT_ID=${VERTEX_PROJECT_ID}
+      - VERTEX_LOCATION=${VERTEX_LOCATION:-global}
+      # Optional: override the Vertex image model id (see server/gemini.js).
+      # Leave unset to use the app's built-in default.
+      - VERTEX_IMAGE_MODEL=${VERTEX_IMAGE_MODEL:-}
+      # Vertex AI auth for local dev via Application Default Credentials (ADC)
+      # — see the ADC_PATH volume mount below. No API key, no personal AI
+      # Studio account.
+      - GOOGLE_APPLICATION_CREDENTIALS=/gcp/adc.json
+      - HOST_IP=${HOST_IP:-}
+      - SESSION_CODES=${SESSION_CODES:-demo:1}
+      - DATA_DIR=/data
+      # Optional: numeric PIN for the kiosk's hidden admin sheet (5 taps on the
+      # top-left corner). Leave unset to disable the admin sheet.
+      - OPERATOR_PIN=${OPERATOR_PIN:-}
+    # Saved photos persist here across container restarts/rebuilds.
+    volumes:
+      - photo-data:/data
+      # Run `gcloud auth application-default login` on the HOST first — that
+      # writes the ADC file this mounts read-only into the container. Set
+      # ADC_PATH to its location: on Windows that's typically
+      # "$env:APPDATA\gcloud\application_default_credentials.json"; on
+      # macOS/Linux it's "~/.config/gcloud/application_default_credentials.json".
+      - ${ADC_PATH}:/gcp/adc.json:ro
+    restart: unless-stopped
+
+volumes:
+  photo-data:
