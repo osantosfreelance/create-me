@@ -97,7 +97,7 @@ body {
 #screen-result { --stage-chrome: 265px; }
 /* Screens that gained kiosk controls: the preset chip row and the
    variant picker each take a row of their own below the stage. */
-#screen-prompt.has-presets { --stage-chrome: 444px; }
+#screen-prompt.has-presets { --stage-chrome: 496px; }
 #screen-result.has-extras { --stage-chrome: 340px; }
 #screen-attract { --stage-chrome: 300px; }
 
@@ -626,11 +626,9 @@ html.cursor-hidden * { cursor: none !important; }
 
 .preset-chips {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
-  overflow-x: auto;
   padding: 2px 2px 6px;
-  scrollbar-width: thin;
-  -webkit-overflow-scrolling: touch;
 }
 
 .preset-chip {
@@ -841,7 +839,7 @@ html.cursor-hidden * { cursor: none !important; }
   .screen { --stage-chrome: 220px; }
   #screen-prompt { --stage-chrome: 336px; }
   #screen-result { --stage-chrome: 190px; }
-  #screen-prompt.has-presets { --stage-chrome: 388px; }
+  #screen-prompt.has-presets { --stage-chrome: 440px; }
   #screen-result.has-extras { --stage-chrome: 265px; }
   #screen-attract { --stage-chrome: 230px; }
   .attract-cta { font-size: 1.3rem; padding: 14px 40px; }
@@ -867,7 +865,7 @@ html.cursor-hidden * { cursor: none !important; }
   .screen { --stage-chrome: 165px; }
   #screen-prompt { --stage-chrome: 260px; }
   #screen-result { --stage-chrome: 135px; }
-  #screen-prompt.has-presets { --stage-chrome: 312px; }
+  #screen-prompt.has-presets { --stage-chrome: 352px; }
   #screen-result.has-extras { --stage-chrome: 210px; }
   #screen-attract { --stage-chrome: 170px; }
   .attract-cta { font-size: 1.1rem; padding: 10px 30px; }

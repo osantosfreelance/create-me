@@ -10,7 +10,8 @@
       { "id": "steampunk", "label": "Steampunk", "emoji": "⚙️", "prompt": "Give me a steampunk outfit with brass goggles pushed up on my forehead and a Victorian workshop background" },
       { "id": "neon", "label": "Neon city", "emoji": "🌃", "prompt": "Put me in a rainy cyberpunk street at night lit by pink and blue neon signs" },
       { "id": "cartoon", "label": "3D cartoon", "emoji": "🎬", "prompt": "Restyle the photo as a friendly 3D animated movie still with soft studio lighting" },
-      { "id": "viking", "label": "Viking", "emoji": "🛡️", "prompt": "Dress me as a Viking warrior with a fur cloak and a misty fjord background" }
+      { "id": "viking", "label": "Viking", "emoji": "🛡️", "prompt": "Dress me as a Viking warrior with a fur cloak and a misty fjord background" },
+      { "id": "throwback-80s-90s", "label": "80s & 90s", "emoji": "🪩", "prompt": "Restyle me with an unmistakable 1980s or 1990s look: era-appropriate outfit, hairstyle and accessories, with a retro neon or nostalgic pop-culture-inspired background" }
     ],
     "photoZoom": { "scale": 0.75, "marginTop": 0.06 }
   },
