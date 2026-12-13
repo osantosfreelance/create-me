@@ -79,7 +79,7 @@ if ($KeyPath) { $sshOpts += @("-i", $KeyPath) }
 function Invoke-Remote([string]$Script) {
   # Normalize to LF so bash on the instance doesn't choke on CRs.
   $Script = $Script -replace "`r", ""
-  $Script | & ssh @sshOpts $Target "bash -se"
+  $Script | & ssh @sshOpts $Target "sed 's/\r$//' | bash -se"
   if ($LASTEXITCODE -ne 0) { throw "Remote command failed (exit $LASTEXITCODE)." }
 }
 
@@ -159,6 +159,11 @@ sudo docker --version
     if ($SessionCodes -eq "demo:1") {
       Write-Warning "Using the default session code 'demo'. Pass -SessionCodes for a real event."
     }
+    if (-not $Shared) {
+      Invoke-Remote @'
+sudo sh -c 'if [ -e /opt/create-me/shared-mode ] || [ -L /opt/create-me/shared-mode ]; then echo "Existing shared deployment requires -Shared; refusing to switch to standalone." >&2; exit 1; fi'
+'@
+    }
 
     $repoRoot = (& git rev-parse --show-toplevel).Trim()
     $status = & git -C $repoRoot status --porcelain
@@ -177,7 +182,10 @@ sudo docker --version
 
     $tmp = Join-Path ([IO.Path]::GetTempPath()) ("create-me-" + [guid]::NewGuid().ToString("N"))
     New-Item -ItemType Directory -Path $tmp | Out-Null
-    $remoteTemp = "/tmp/create-me-" + [guid]::NewGuid().ToString("N")
+    $deploymentId = [guid]::NewGuid().ToString("N")
+    $remoteTemp = "/tmp/create-me-$deploymentId"
+    $stagedSecret = "$RemoteRoot/secrets/.gemini-api-key.$deploymentId.new"
+    $remoteTempCreated = $false
     try {
       $archive = Join-Path $tmp "app.tar.gz"
       & git -C $repoRoot archive --format=tar.gz -o $archive HEAD
@@ -193,34 +201,357 @@ sudo docker --version
       [IO.File]::WriteAllText($envFile, (($envLines -join "`n") + "`n"))
 
       Invoke-Remote "set -euo pipefail; umask 077; mkdir $remoteTemp"
+      $remoteTempCreated = $true
       Write-Host "Uploading code and configuration..."
       Copy-ToRemote $archive "$remoteTemp/app.tar.gz"
       Copy-ToRemote $envFile "$remoteTemp/app.env"
 
-      $secretCommand = 'sudo sh -c ''set -eu; umask 077; install -d -m 711 -o root -g root /opt/create-me/secrets; t=$(mktemp /opt/create-me/secrets/.gemini-api-key.XXXXXXXX); trap "rm -f $t" EXIT HUP INT TERM; head -c KEY_LENGTH > "$t"; test "$(wc -c < "$t")" -eq KEY_LENGTH; chown 1001:1001 "$t"; chmod 400 "$t"; mv -f "$t" /opt/create-me/secrets/gemini-api-key'''.Replace('KEY_LENGTH', [string]$geminiKey.Length)
+      $secretCommand = 'sudo sh -c ''set -eu; umask 077; install -d -m 711 -o root -g root /opt/create-me/secrets; t=KEY_STAGE; (set -C; : > "$t"); trap "rm -f $t" EXIT; trap "exit 1" HUP INT TERM; head -c KEY_LENGTH > "$t"; test "$(wc -c < "$t")" -eq KEY_LENGTH; chown 1001:1001 "$t"; chmod 400 "$t"; trap - EXIT HUP INT TERM'''.Replace('KEY_STAGE', $stagedSecret).Replace('KEY_LENGTH', [string]$geminiKey.Length)
       $geminiKey | & ssh @sshOpts $Target $secretCommand
       if ($LASTEXITCODE -ne 0) { throw "Gemini key upload failed." }
 
-      $modeCommand = if ($Shared) {
-        'sudo docker network inspect create-me-shared >/dev/null 2>&1 || sudo docker network create create-me-shared >/dev/null 2>&1 || sudo docker network inspect create-me-shared >/dev/null; sudo docker compose --env-file /opt/create-me/app.env -f /opt/create-me/app/deploy/lightsail/docker-compose.yml stop caddy; sudo docker compose --env-file /opt/create-me/app.env -f /opt/create-me/app/deploy/lightsail/docker-compose.yml rm -f caddy; sudo touch /opt/create-me/shared-mode'
-      } else {
-        'sudo rm -f /opt/create-me/shared-mode'
-      }
-      Write-Host "Building and starting containers (first build takes a few minutes)..."
-      Invoke-Remote @"
+      $sharedFlag = if ($Shared) { "1" } else { "0" }
+      $deployScript = @'
+sudo bash -se <<'CREATE_ME_DEPLOY'
 set -euo pipefail
-sudo rm -rf $RemoteRoot/app && sudo mkdir -p $RemoteRoot/app $RemoteRoot/data
-sudo tar -xzf $remoteTemp/app.tar.gz -C $RemoteRoot/app
-sudo install -m 600 -o root -g root $remoteTemp/app.env $RemoteRoot/app.env
-sudo chown -R 1001:1001 $RemoteRoot/data
-$modeCommand
-$Compose up -d --build --force-recreate
-$Compose ps
-"@
+umask 077
+root=/opt/create-me
+id=DEPLOYMENT_ID
+remote_temp=REMOTE_TEMP
+shared=SHARED_FLAG
+marker="$root/shared-mode"
+app_stage="$root/.app.$id.new"
+app_backup="$root/.app.$id.previous"
+env_stage="$root/.app.env.$id.new"
+env_backup="$root/.app.env.$id.previous"
+key="$root/secrets/gemini-api-key"
+key_stage="$root/secrets/.gemini-api-key.$id.new"
+key_anchor="$root/secrets/.gemini-api-key.$id.active"
+key_backup="$root/secrets/.gemini-api-key.$id.previous"
+override="$root/.compose.$id.rollback.yml"
+app_image="create-me-rollback:$id"
+caddy_image="create-me-caddy-rollback:$id"
+
+exec 9>"$root/.deploy.lock"
+if ! flock -n 9; then
+  echo 'Another CREATE ME deployment is in progress.' >&2
+  exit 1
+fi
+marker_was_present=0
+if [ -e "$marker" ] || [ -L "$marker" ]; then
+  if [ "$shared" -ne 1 ]; then
+    echo 'Existing shared deployment requires -Shared; refusing to switch to standalone.' >&2
+    exit 1
+  fi
+  if [ ! -f "$marker" ]; then
+    echo 'The shared-mode marker is not a regular file.' >&2
+    exit 1
+  fi
+  marker_was_present=1
+fi
+for path in "$app_stage" "$app_backup" "$env_stage" "$env_backup" "$key_anchor" "$key_backup" "$override"; do
+  if [ -e "$path" ] || [ -L "$path" ]; then
+    echo 'Deployment transaction paths already exist; refusing to overwrite them.' >&2
+    exit 1
+  fi
+done
+if [ ! -f "$key_stage" ] || [ -L "$key_stage" ]; then
+  echo 'The staged Gemini key is missing or invalid.' >&2
+  exit 1
+fi
+
+app_staged=0
+env_staged=0
+app_saved=0
+env_saved=0
+app_installed=0
+env_installed=0
+old_key_saved=0
+anchor_created=0
+key_rotation_started=0
+marker_created=0
+app_touched=0
+caddy_touched=0
+app_tagged=0
+caddy_tagged=0
+app_tag_kept=0
+caddy_tag_kept=0
+override_created=0
+committed=0
+key_restored=1
+config_restored=1
+previous_app_running=
+previous_caddy_running=
+
+service_ids() {
+  docker ps -q --filter 'label=com.docker.compose.project=create-me' --filter "label=com.docker.compose.service=$1"
+}
+
+contains_id() {
+  local candidate="$1" previous="$2" item
+  for item in $previous; do
+    [ "$item" = "$candidate" ] && return 0
+  done
+  return 1
+}
+
+is_running() {
+  [ "$(docker inspect --format '{{.State.Running}}' "$1" 2>/dev/null)" = true ]
+}
+
+write_override() {
+  if [ "$override_created" -eq 0 ]; then
+    override_created=1
+    {
+      printf 'services:\n'
+      if [ "$app_tagged" -eq 1 ]; then printf '  app:\n    image: %s\n' "$app_image"; fi
+      if [ "$caddy_tagged" -eq 1 ]; then printf '  caddy:\n    image: %s\n' "$caddy_image"; fi
+    } > "$override" || return 1
+  fi
+}
+
+recover_service() {
+  local service="$1" previous="$2" tagged="$3" item count=0 restored=1 current
+  for item in $previous; do
+    count=$((count + 1))
+    if ! is_running "$item"; then
+      docker start "$item" >/dev/null 2>&1 || restored=0
+    fi
+    if ! is_running "$item"; then restored=0; fi
+  done
+  if ! current="$(service_ids "$service")"; then
+    printf 'Could not inspect %s containers during rollback.\n' "$service" >&2
+    return 1
+  fi
+  if [ "$restored" -eq 1 ]; then
+    for item in $current; do
+      if ! contains_id "$item" "$previous"; then
+        if ! docker stop "$item" >/dev/null 2>&1; then
+          printf 'Could not stop a replacement %s container during rollback.\n' "$service" >&2
+          restored=0
+        fi
+      fi
+    done
+    [ "$restored" -eq 1 ]
+    return
+  fi
+  if [ -z "$current" ] && [ "$count" -eq 1 ] && [ "$tagged" -eq 1 ] && [ "$config_restored" -eq 1 ] &&
+     { [ "$service" != app ] || { [ "$key_restored" -eq 1 ] && [ "$old_key_saved" -eq 1 ]; }; } &&
+     [ -f "$root/app.env" ] && [ -f "$root/app/deploy/lightsail/docker-compose.yml" ]; then
+    local -a args=(--env-file "$root/app.env" -f "$root/app/deploy/lightsail/docker-compose.yml")
+    if [ "$marker_was_present" -eq 1 ]; then
+      args+=(-f "$root/app/deploy/lightsail/docker-compose.shared.yml")
+    fi
+    if write_override && docker compose "${args[@]}" -f "$override" up -d --no-build --no-deps --force-recreate "$service" >/dev/null 2>&1; then
+      if [ "$service" = app ]; then app_tag_kept=1; else caddy_tag_kept=1; fi
+      printf 'Restored the previous %s container.\n' "$service" >&2
+      return 0
+    fi
+  fi
+  if [ -n "$current" ]; then
+    printf 'Could not restore the previous %s container; leaving the running replacement untouched.\n' "$service" >&2
+  else
+    printf 'Could not restore the previous %s container automatically.\n' "$service" >&2
+  fi
+  return 1
+}
+
+finish() {
+  local status=$?
+  trap - EXIT HUP INT TERM
+  set +e
+  if [ "$committed" -eq 0 ]; then
+    if [ "$key_rotation_started" -eq 1 ]; then
+      if [ "$old_key_saved" -eq 1 ]; then
+        if [ ! -f "$key_backup" ]; then
+          echo 'The previous Gemini key backup is missing.' >&2
+          key_restored=0
+        else
+          if ! cat "$key_backup" > "$key_anchor"; then
+            echo 'Could not restore the key in containers using the new bind mount.' >&2
+            key_restored=0
+          fi
+          if [ -e "$key" ] && [ "$key" -ef "$key_backup" ]; then
+            if ! rm -f -- "$key_backup"; then
+              echo 'Could not remove the extra previous-key link.' >&2
+            fi
+          elif ! mv -fT -- "$key_backup" "$key"; then
+            printf 'Could not restore the previous Gemini key; its backup remains at %s.\n' "$key_backup" >&2
+            key_restored=0
+          fi
+        fi
+      else
+        if ! : > "$key_anchor"; then
+          echo 'Could not clear the key in containers using the new bind mount.' >&2
+          key_restored=0
+        fi
+        if [ -e "$key" ] && [ "$key" -ef "$key_anchor" ]; then
+          if ! rm -f -- "$key"; then
+            echo 'Could not remove the key from the failed initial deployment.' >&2
+            key_restored=0
+          fi
+        elif [ -e "$key" ] || [ -L "$key" ]; then
+          echo 'The key path changed during deployment and was left untouched.' >&2
+          key_restored=0
+        fi
+      fi
+    elif [ "$old_key_saved" -eq 1 ]; then
+      if ! rm -f -- "$key_backup"; then echo 'Could not remove the extra previous-key link.' >&2; fi
+    fi
+    if [ "$marker_created" -eq 1 ] && ! rm -f -- "$marker"; then
+      echo 'Could not restore the previous deployment mode.' >&2
+      config_restored=0
+    fi
+    if [ "$env_installed" -eq 1 ] && ! mv -T -- "$root/app.env" "$env_stage"; then
+      echo 'Could not move the failed deployment configuration aside.' >&2
+      config_restored=0
+    fi
+    if [ "$env_saved" -eq 1 ]; then
+      if [ -e "$root/app.env" ] || [ -L "$root/app.env" ] || ! mv -T -- "$env_backup" "$root/app.env"; then
+        printf 'Could not restore the previous configuration; its backup remains at %s.\n' "$env_backup" >&2
+        config_restored=0
+      fi
+    fi
+    if [ "$app_installed" -eq 1 ] && ! mv -T -- "$root/app" "$app_stage"; then
+      echo 'Could not move the failed deployment files aside.' >&2
+      config_restored=0
+    fi
+    if [ "$app_saved" -eq 1 ]; then
+      if [ -e "$root/app" ] || [ -L "$root/app" ] || ! mv -T -- "$app_backup" "$root/app"; then
+        printf 'Could not restore the previous application files; their backup remains at %s.\n' "$app_backup" >&2
+        config_restored=0
+      fi
+    fi
+    if [ "$app_touched" -eq 1 ]; then recover_service app "$previous_app_running" "$app_tagged" || true; fi
+    if [ "$caddy_touched" -eq 1 ]; then recover_service caddy "$previous_caddy_running" "$caddy_tagged" || true; fi
+    if [ "$status" -eq 0 ]; then status=1; fi
+  else
+    if [ "$old_key_saved" -eq 1 ] && ! rm -f -- "$key_backup"; then
+      echo 'Could not remove the previous Gemini key backup.' >&2
+      status=1
+    fi
+    if [ "$app_saved" -eq 1 ] && ! rm -rf -- "$app_backup"; then
+      echo 'Could not remove the previous application files.' >&2
+      status=1
+    fi
+    if [ "$env_saved" -eq 1 ] && ! rm -f -- "$env_backup"; then
+      echo 'Could not remove the previous deployment configuration.' >&2
+      status=1
+    fi
+  fi
+  if [ "$anchor_created" -eq 1 ] && ! rm -f -- "$key_anchor"; then
+    echo 'Could not remove the temporary Gemini key link.' >&2
+    status=1
+  fi
+  if ! rm -f -- "$key_stage"; then
+    echo 'Could not remove the staged Gemini key.' >&2
+    status=1
+  fi
+  if [ "$app_staged" -eq 1 ] && ! rm -rf -- "$app_stage"; then
+    echo 'Could not remove the staged application files.' >&2
+    status=1
+  fi
+  if [ "$env_staged" -eq 1 ] && ! rm -f -- "$env_stage"; then
+    echo 'Could not remove the staged deployment configuration.' >&2
+    status=1
+  fi
+  if [ "$override_created" -eq 1 ] && ! rm -f -- "$override"; then
+    echo 'Could not remove the rollback configuration.' >&2
+    status=1
+  fi
+  if [ "$app_tagged" -eq 1 ] && [ "$app_tag_kept" -eq 0 ]; then
+    docker image rm "$app_image" >/dev/null 2>&1 || echo 'Could not remove the temporary app image tag.' >&2
+  fi
+  if [ "$caddy_tagged" -eq 1 ] && [ "$caddy_tag_kept" -eq 0 ]; then
+    docker image rm "$caddy_image" >/dev/null 2>&1 || echo 'Could not remove the temporary Caddy image tag.' >&2
+  fi
+  exit "$status"
+}
+trap finish EXIT
+trap 'exit 1' HUP INT TERM
+
+previous_app_running="$(service_ids app)"
+previous_caddy_running="$(service_ids caddy)"
+for item in $previous_app_running; do
+  image="$(docker inspect --format '{{.Image}}' "$item")"
+  docker image tag "$image" "$app_image"
+  app_tagged=1
+  break
+done
+for item in $previous_caddy_running; do
+  image="$(docker inspect --format '{{.Image}}' "$item")"
+  docker image tag "$image" "$caddy_image"
+  caddy_tagged=1
+  break
+done
+
+mkdir "$app_stage"
+app_staged=1
+tar -xzf "$remote_temp/app.tar.gz" -C "$app_stage"
+install -m 600 -o root -g root "$remote_temp/app.env" "$env_stage"
+env_staged=1
+if [ -e "$root/app" ] || [ -L "$root/app" ]; then
+  mv -T -- "$root/app" "$app_backup"
+  app_saved=1
+fi
+mv -T -- "$app_stage" "$root/app"
+app_installed=1
+if [ -e "$root/app.env" ] || [ -L "$root/app.env" ]; then
+  mv -T -- "$root/app.env" "$env_backup"
+  env_saved=1
+fi
+mv -T -- "$env_stage" "$root/app.env"
+env_installed=1
+
+compose_args=(--env-file "$root/app.env" -f "$root/app/deploy/lightsail/docker-compose.yml")
+if [ "$shared" -eq 1 ]; then
+  compose_args+=(-f "$root/app/deploy/lightsail/docker-compose.shared.yml")
+  docker network inspect create-me-shared >/dev/null 2>&1 || docker network create create-me-shared >/dev/null 2>&1 || docker network inspect create-me-shared >/dev/null
+fi
+docker compose "${compose_args[@]}" build app
+mkdir -p "$root/data"
+chown -R 1001:1001 "$root/data"
+ln -- "$key_stage" "$key_anchor"
+anchor_created=1
+if [ -e "$key" ] || [ -L "$key" ]; then
+  if [ ! -f "$key" ] || [ -L "$key" ]; then
+    echo 'The existing Gemini key is not a regular file.' >&2
+    exit 1
+  fi
+  ln -- "$key" "$key_backup"
+  old_key_saved=1
+fi
+key_rotation_started=1
+mv -fT -- "$key_stage" "$key"
+app_touched=1
+docker compose "${compose_args[@]}" up -d --no-build --no-deps --force-recreate app
+caddy_touched=1
+if [ "$shared" -eq 1 ]; then
+  docker compose --env-file "$root/app.env" -f "$root/app/deploy/lightsail/docker-compose.yml" stop caddy
+  if [ "$marker_was_present" -eq 0 ]; then
+    (set -C; : > "$marker")
+    marker_created=1
+  fi
+else
+  docker compose "${compose_args[@]}" up -d --no-build --no-deps --force-recreate caddy
+fi
+docker compose "${compose_args[@]}" ps
+committed=1
+CREATE_ME_DEPLOY
+'@
+      $deployScript = $deployScript.Replace('DEPLOYMENT_ID', $deploymentId).Replace('REMOTE_TEMP', $remoteTemp).Replace('SHARED_FLAG', $sharedFlag)
+      Write-Host "Building and starting containers (first build takes a few minutes)..."
+      Invoke-Remote $deployScript
     } finally {
       $geminiKey = $null
       Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
-      Invoke-Remote "rm -rf $remoteTemp"
+      if ($remoteTempCreated) {
+        try {
+          Invoke-Remote "rm -rf -- $remoteTemp; sudo rm -f -- $stagedSecret"
+        } catch {
+          Write-Warning "Could not remove remote deployment temporary files."
+        }
+      }
     }
     if ($Shared) {
       Write-Host "Deployed in shared mode. Configure the external proxy for https://$siteAddress/ using create-me-app:8080."
