@@ -15,6 +15,10 @@
 
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
+const { defaults: defaultPhotoZoom, validate: validatePhotoZoom } = require('../public/framing');
+
+const framingDir = path.join(process.env.DATA_DIR || path.join(__dirname, '..', 'data'), 'framing');
 
 const CONFIG_PATH = process.env.KIOSK_CONFIG_PATH || path.join(__dirname, '..', 'config', 'kiosk.json');
 
@@ -30,7 +34,7 @@ const BUILT_IN_DEFAULTS = {
   attractShowsRecentPhotos: true,
   samples: [],
   presets: [],
-  photoZoom: { scale: 0.75, marginTop: 0.06 },
+  photoZoom: defaultPhotoZoom,
 };
 
 function sanitizePresets(raw, source) {
@@ -84,13 +88,9 @@ function sanitizeEntry(raw, source) {
 // size, negative = up). Tune per frame so the photo fills its transparent
 // window.
 function sanitizePhotoZoom(raw, source) {
-  const scale = raw && Number(raw.scale);
-  const marginTop = raw && Number(raw.marginTop);
-  if (!Number.isFinite(scale) || scale < 0.3 || scale > 1.2 || !Number.isFinite(marginTop) || Math.abs(marginTop) > 0.5) {
-    console.warn(`kiosk-config: ignoring invalid photoZoom in ${source}`);
-    return BUILT_IN_DEFAULTS.photoZoom;
-  }
-  return { scale, marginTop };
+  const zoom = validatePhotoZoom(raw);
+  if (!zoom) console.warn(`kiosk-config: ignoring invalid photoZoom in ${source}`);
+  return zoom || BUILT_IN_DEFAULTS.photoZoom;
 }
 
 function loadConfig() {
@@ -125,4 +125,34 @@ function findPreset(assetIndex, presetId) {
   return configForSession(assetIndex).presets.find((p) => p.id === presetId) || null;
 }
 
-module.exports = { configForSession, findPreset };
+function framingPath(sessionCode) {
+  const key = crypto.createHash('sha256').update(sessionCode).digest('hex');
+  return path.join(framingDir, `${key}.json`);
+}
+
+async function readFraming(sessionCode) {
+  try {
+    return validatePhotoZoom(JSON.parse(await fs.promises.readFile(framingPath(sessionCode), 'utf8')));
+  } catch (err) {
+    if (err.code !== 'ENOENT') throw err;
+    return null;
+  }
+}
+
+async function writeFraming(sessionCode, value) {
+  const target = framingPath(sessionCode);
+  if (value === null) {
+    await fs.promises.rm(target, { force: true });
+    return;
+  }
+  await fs.promises.mkdir(framingDir, { recursive: true });
+  const temporary = `${target}.${crypto.randomUUID()}.tmp`;
+  try {
+    await fs.promises.writeFile(temporary, JSON.stringify(value));
+    await fs.promises.rename(temporary, target);
+  } finally {
+    await fs.promises.rm(temporary, { force: true }).catch(() => {});
+  }
+}
+
+module.exports = { configForSession, findPreset, readFraming, writeFraming, validatePhotoZoom };

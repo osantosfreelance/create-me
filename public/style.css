@@ -121,19 +121,11 @@ body {
 }
 
 video, #captured-photo, #result-stack {
-  /* Zoom out so the subject has margin before the photo-frame's border,
-     instead of running edge-to-edge and getting cut off/overlapped by it
-     (most noticeable on full-body shots). The frame's transparent window
-     isn't vertically centered in the square (it sits lower), so instead of
-     a symmetric transform: scale() we size the element smaller and shift
-     it down with margin-top — this container is always square, so a %
-     margin-top (based on width) equals the same fraction of height.
-     Defaults below; per-session values come from "photoZoom" in
-     config/kiosk.json (set as custom properties on #app by app.js, which
-     uses the same values for exported images). */
-  width: calc(var(--photo-zoom-scale, 0.75) * 100%);
-  height: calc(var(--photo-zoom-scale, 0.75) * 100%);
-  margin-top: calc(var(--photo-zoom-margin-top, 0.06) * 100%);
+  position: absolute;
+  left: var(--photo-left, 0%);
+  top: var(--photo-top, 0%);
+  width: var(--photo-scale, 100%);
+  height: var(--photo-scale, 100%);
   object-fit: cover;
   display: block;
 }
@@ -790,6 +782,11 @@ html.cursor-hidden * { cursor: none !important; }
   background: var(--accent);
   border-color: var(--accent);
   color: var(--white);
+}
+
+#admin-modal .modal-box {
+  max-height: 100%;
+  overflow-y: auto;
 }
 
 .admin-quota {

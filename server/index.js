@@ -27,7 +27,7 @@ const credits = require('./credits');
 const saveReceipts = new Map();
 const { savePhoto, findPhoto, listPhotosForSession, setHidden, deletePhoto, UUID_PATTERN } = storage;
 const { attachRealtime, broadcastPhoto, broadcastPhotoUpdated, broadcastPhotoDeleted } = require('./realtime');
-const { configForSession, findPreset } = require('./kiosk-config');
+const { configForSession, findPreset, readFraming, writeFraming, validatePhotoZoom } = require('./kiosk-config');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -191,14 +191,19 @@ app.post('/api/validate-session', (req, res) => {
 });
 
 // Presets and attract-screen samples for the caller's session (config/kiosk.json).
-app.get('/api/kiosk-config', sessionCodeMiddleware, (req, res) => {
-  const { assetIndex } = resolveSession(req);
+app.get('/api/kiosk-config', sessionCodeMiddleware, async (req, res) => {
+  const { assetIndex, sessionCode } = resolveSession(req);
   const cfg = configForSession(assetIndex);
+  const override = await readFraming(sessionCode).catch((err) => {
+    console.error(`[${req.requestId}] framing:read-failed`, err.message);
+    return null;
+  });
+  res.set('Cache-Control', 'no-store');
   res.json({
     attractShowsRecentPhotos: cfg.attractShowsRecentPhotos,
     samples: cfg.samples,
     presets: cfg.presets,
-    photoZoom: cfg.photoZoom,
+    photoZoom: override || cfg.photoZoom,
   });
 });
 
@@ -233,6 +238,23 @@ app.post('/api/operator/verify', operatorLimiter, (req, res) => {
   }
   console.log(`[${req.requestId}] operator:verify ok`);
   res.json({ ok: true });
+});
+
+app.post('/api/operator/framing', operatorLimiter, sessionCodeMiddleware, async (req, res) => {
+  const pin = req.body && typeof req.body.pin === 'string' ? req.body.pin.trim() : '';
+  if (!OPERATOR_PIN) return res.status(404).json({ error: 'Operator panel is disabled.' });
+  if (!pin || pin.length > 64 || !pinMatches(pin)) return res.status(401).json({ error: 'Incorrect PIN.' });
+  const requested = req.body.photoZoom;
+  const zoom = validatePhotoZoom(requested);
+  if (requested !== null && !zoom) return res.status(400).json({ error: 'Invalid framing settings.' });
+  const { sessionCode, assetIndex } = resolveSession(req);
+  try {
+    await writeFraming(sessionCode, zoom);
+    res.json({ photoZoom: zoom || configForSession(assetIndex).photoZoom });
+  } catch (err) {
+    console.error(`[${req.requestId}] framing:write-failed`, err.message);
+    res.status(503).json({ error: 'Could not update framing.' });
+  }
 });
 
 app.get('/api/credits', sessionCodeMiddleware, async (req, res) => {

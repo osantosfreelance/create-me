@@ -209,10 +209,16 @@ After a code is accepted, the browser loads `/photo-frame-<index>.png` (or
 Missing assets are skipped. Drop artwork into `public/` with the matching
 filename to enable it.
 
-If your frame's transparent window doesn't match the default photo placement,
-tune it per session with `photoZoom` in `config/kiosk.json`. `scale` is the
-photo's size relative to the frame (0.3–1.2), and `marginTop` shifts it
-vertically as a fraction of the frame height (-0.5–0.5):
+In the PIN-protected operator menu, use **Save framing** to set the current
+session's photo scale (0.3–1.2) and vertical offset (−0.5–0.5). Settings are
+stored on the server under `DATA_DIR/framing`, separately for each session
+code, and loaded when a kiosk opens that session. **Reset framing** restores
+the configured default. The preview and export both increase scale or limit
+offset as needed to cover the PNG's transparent opening.
+
+Set the default per asset index with `photoZoom` in `config/kiosk.json`:
+`scale` is relative to the frame, and `marginTop` shifts the photo vertically
+as a fraction of the frame height (negative moves it up).
 
 ```json
 "sessions": {

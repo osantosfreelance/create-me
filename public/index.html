@@ -241,6 +241,18 @@
         <button id="btn-admin-credits" class="btn btn-secondary">Set remaining generations</button>
         <p id="admin-credits-message" role="status" class="admin-quota-message"></p>
       </div>
+      <form id="admin-framing" class="admin-quota">
+        <label for="admin-photo-scale">Photo scale (0.3–1.2)</label>
+        <input id="admin-photo-scale" type="number" min="0.3" max="1.2" step="any" required />
+        <label for="admin-photo-offset">Vertical offset (−0.5–0.5)</label>
+        <input id="admin-photo-offset" type="number" min="-0.5" max="0.5" step="any" required />
+        <p class="admin-quota-message">Framing is adjusted as needed to keep the opening covered.</p>
+        <div class="admin-actions">
+          <button id="btn-admin-framing-save" class="btn btn-secondary" type="submit">Save framing</button>
+          <button id="btn-admin-framing-reset" class="btn btn-secondary" type="button">Reset framing</button>
+        </div>
+        <p id="admin-framing-message" role="status" class="admin-quota-message"></p>
+      </form>
       <div class="admin-actions">
         <button id="btn-admin-change-session" class="btn btn-secondary">Change session</button>
         <button id="btn-admin-fullscreen" class="btn btn-secondary">Enter fullscreen</button>
@@ -255,6 +267,7 @@
   <script src="/no-zoom.js"></script>
   <script src="/kiosk.js"></script>
   <script src="/vendor/qrcode.js"></script>
+  <script src="/framing.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

@@ -125,6 +125,12 @@
   const btnAdminChangeSession = document.getElementById('btn-admin-change-session');
   const btnAdminFullscreen = document.getElementById('btn-admin-fullscreen');
   const btnAdminSound = document.getElementById('btn-admin-sound');
+  const adminFraming = document.getElementById('admin-framing');
+  const adminPhotoScale = document.getElementById('admin-photo-scale');
+  const adminPhotoOffset = document.getElementById('admin-photo-offset');
+  const adminFramingMessage = document.getElementById('admin-framing-message');
+  const btnFramingSave = document.getElementById('btn-admin-framing-save');
+  const btnFramingReset = document.getElementById('btn-admin-framing-reset');
   const btnAdminClose = document.getElementById('btn-admin-close');
 
   let mediaStream = null;
@@ -134,7 +140,7 @@
   // In-memory only — never persisted to disk/localStorage.
   let capturedImageDataUrl = null;
   let resultImageDataUrl = null;
-  let composedResultImageDataUrl = null;
+  let composedResultImage = null;
   let resultVariants = [];
   let selectedVariantIndex = 0;
   let selectedPresetId = null;
@@ -409,16 +415,13 @@
         presets: Array.isArray(data.presets) ? data.presets : [],
         samples: Array.isArray(data.samples) ? data.samples : [],
         attractShowsRecentPhotos: data.attractShowsRecentPhotos === true,
-        photoZoom: data.photoZoom && Number.isFinite(data.photoZoom.scale) && Number.isFinite(data.photoZoom.marginTop)
-          ? data.photoZoom
-          : null,
+        photoZoom: photoFraming.validate(data.photoZoom),
       };
     } catch (err) {
       // Presets and samples are nice-to-haves: the booth still works without them.
       console.warn('Kiosk config could not be loaded; continuing without presets/samples.', err);
       kioskConfig = { presets: [], samples: [], attractShowsRecentPhotos: false, photoZoom: null };
     }
-    applyPhotoZoom();
     renderPresetChips();
     selectPreset(null);
   }
@@ -429,7 +432,8 @@
     document.getElementById('app').setAttribute('data-session-code', code);
     applySessionAssets(assetIndex);
     sessionCodeError.hidden = true;
-    await loadKioskConfig();
+    await Promise.all([loadKioskConfig(), frameOpeningPromise]);
+    applyPhotoZoom();
     enterAttract();
   }
 
@@ -1060,7 +1064,7 @@
   function selectVariant(i, { animate }) {
     selectedVariantIndex = i;
     resultImageDataUrl = resultVariants[i];
-    composedResultImageDataUrl = null;
+    composedResultImage = null;
     resultPhoto.src = resultImageDataUrl;
     variantPicker.querySelectorAll('.variant-option').forEach((option, j) => {
       option.classList.toggle('is-selected', j === i);
@@ -1146,6 +1150,8 @@
   // without artwork yet simply render (and export) without frame/watermark.
   let watermarkImagePromise = Promise.resolve(null);
   let photoFrameImagePromise = Promise.resolve(null);
+  let frameOpeningPromise = Promise.resolve();
+  let frameOpening;
 
   function sessionAssetUrl(name) {
     return sessionAssetIndex ? (name === 'photo-frame' ? `/photo-frame-${sessionAssetIndex}.png` : `/${sessionAssetIndex}-${name}.png`) : null;
@@ -1183,6 +1189,21 @@
           return null;
         })
       : Promise.resolve(null);
+    frameOpening = undefined;
+    frameOpeningPromise = photoFrameImagePromise.then((frame) => {
+      if (!frame) return;
+      const canvas = document.createElement('canvas');
+      canvas.width = frame.naturalWidth;
+      canvas.height = frame.naturalHeight;
+      try {
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(frame, 0, 0);
+        const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        frameOpening = photoFraming.alphaBounds(pixels.data, pixels.width, pixels.height);
+      } catch (err) {
+        console.warn('Could not inspect frame transparency; using full-stage coverage.', err);
+      }
+    });
     watermarkImagePromise = watermarkUrl
       ? loadImage(watermarkUrl).catch((err) => {
           console.warn('Watermark could not be preloaded; exported images will skip it.', err);
@@ -1199,36 +1220,26 @@
     return Math.min(canvas.width, canvas.height) * 0.02;
   }
 
-  // Zoom the subject out within the frame so it doesn't run edge-to-edge and
-  // get cut off/overlapped by the photo-frame's decorative border — most
-  // noticeable on full-body shots. The frame's transparent window sits lower
-  // than vertical-center, so the subject is shifted down (extra margin-top)
-  // rather than centered symmetrically. Keep these two values in sync with
-  // the `width/height` and `margin-top` applied to
-  // video/#captured-photo/#result-photo in style.css.
-  const PHOTO_ZOOM_SCALE = 0.75;
-  const PHOTO_ZOOM_MARGIN_TOP = 0.06;
-
-  // Per-session override from config/kiosk.json ("photoZoom"), because each
-  // frame's transparent window has a different size/position. The same values
-  // drive the CSS preview (via custom properties) and the exported image, so
-  // the composed photo always matches what the attendee saw.
   function getPhotoZoom() {
-    return kioskConfig.photoZoom || { scale: PHOTO_ZOOM_SCALE, marginTop: PHOTO_ZOOM_MARGIN_TOP };
+    return kioskConfig.photoZoom || photoFraming.defaults;
+  }
+
+  function getPhotoPlacement() {
+    return photoFraming.placement(getPhotoZoom(), frameOpening);
   }
 
   function applyPhotoZoom() {
-    const zoom = getPhotoZoom();
-    const appEl = document.getElementById('app');
-    if (!appEl) return;
-    appEl.style.setProperty('--photo-zoom-scale', String(zoom.scale));
-    appEl.style.setProperty('--photo-zoom-margin-top', String(zoom.marginTop));
+    const placement = getPhotoPlacement();
+    const style = document.getElementById('app').style;
+    style.setProperty('--photo-scale', `${placement.scale * 100}%`);
+    style.setProperty('--photo-left', `${placement.left * 100}%`);
+    style.setProperty('--photo-top', `${placement.top * 100}%`);
+    composedResultImage = null;
   }
 
-  async function composeFinalImage(dataUrl) {
+  async function composeFinalImage(dataUrl, placement) {
     if (!dataUrl) return null;
-    const baseImg = await loadImage(dataUrl);
-    const [frame, wm] = await Promise.all([photoFrameImagePromise, watermarkImagePromise]);
+    const [baseImg, frame, wm] = await Promise.all([loadImage(dataUrl), photoFrameImagePromise, watermarkImagePromise]);
     const baseWidth = baseImg.naturalWidth || baseImg.width;
     const baseHeight = baseImg.naturalHeight || baseImg.height;
     const cropSize = Math.min(baseWidth, baseHeight);
@@ -1240,16 +1251,11 @@
     canvas.height = cropSize;
     const ctx = canvas.getContext('2d');
 
-    // Match the on-screen white background that shows through the margin left
-    // by the zoomed-out subject.
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-    const zoom = getPhotoZoom();
-    const drawSize = Math.round(cropSize * zoom.scale);
-    const drawOffsetX = Math.round((cropSize - drawSize) / 2);
-    const drawOffsetY = Math.round((cropSize - drawSize) / 2 + cropSize * zoom.marginTop);
-    ctx.drawImage(baseImg, cropX, cropY, cropSize, cropSize, drawOffsetX, drawOffsetY, drawSize, drawSize);
+    const drawSize = cropSize * placement.scale;
+    ctx.drawImage(baseImg, cropX, cropY, cropSize, cropSize, cropSize * placement.left, cropSize * placement.top, drawSize, drawSize);
 
     if (frame) {
       ctx.drawImage(frame, 0, 0, canvas.width, canvas.height);
@@ -1265,10 +1271,14 @@
   }
 
   async function getComposedResultImage() {
-    if (!composedResultImageDataUrl && resultImageDataUrl) {
-      composedResultImageDataUrl = await composeFinalImage(resultImageDataUrl);
+    if (!composedResultImage && resultImageDataUrl) {
+      const pending = composeFinalImage(resultImageDataUrl, getPhotoPlacement()).catch((err) => {
+        if (composedResultImage === pending) composedResultImage = null;
+        throw err;
+      });
+      composedResultImage = pending;
     }
-    return composedResultImageDataUrl;
+    return composedResultImage;
   }
 
   // Kick off the (cheap) canvas compose as soon as we have a result, without
@@ -1286,7 +1296,7 @@
     capturedImageDataUrl = null;
     saveReceipt = null;
     resultImageDataUrl = null;
-    composedResultImageDataUrl = null;
+    composedResultImage = null;
     resultVariants = [];
     selectedVariantIndex = 0;
     setGenerateBusy(false);
@@ -1446,17 +1456,18 @@
   async function submitPin() {
     if (!pinEntry || pinBusy) return;
     pinBusy = true;
+    const submittedPin = pinEntry;
     try {
       const res = await fetch('/api/operator/verify', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pin: pinEntry }),
+        body: JSON.stringify({ pin: submittedPin }),
       });
       const data = await res.json().catch(() => ({}));
+      if (pinModal.hidden || pinEntry !== submittedPin) return;
       if (res.ok) {
-        const verifiedPin = pinEntry;
         closeOperatorDialogs();
-        operatorPin = verifiedPin;
+        operatorPin = submittedPin;
         openAdminMenu();
         return;
       }
@@ -1495,6 +1506,8 @@
   async function openAdminMenu() {
     updateAdminMenu();
     adminModal.hidden = false;
+    populateFramingFields();
+    adminFramingMessage.textContent = '';
     adminCredits.value = '';
     adminCreditsMessage.textContent = 'Loading remaining generations...';
     try {
@@ -1504,6 +1517,46 @@
       adminCreditsMessage.textContent = err.message || 'Could not check remaining generations.';
     }
   }
+
+  function populateFramingFields() {
+    const zoom = getPhotoZoom();
+    adminPhotoScale.value = String(zoom.scale);
+    adminPhotoOffset.value = String(zoom.marginTop);
+  }
+
+  async function saveFraming(photoZoom) {
+    if (!operatorPin || adminModal.hidden || !currentSessionCode || btnFramingSave.disabled) return;
+    const sessionCode = currentSessionCode;
+    btnFramingSave.disabled = true;
+    btnFramingReset.disabled = true;
+    adminFramingMessage.textContent = 'Updating framing…';
+    try {
+      const res = await fetch('/api/operator/framing', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Session-Code': sessionCode },
+        body: JSON.stringify({ pin: operatorPin, photoZoom }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Could not update framing.');
+      if (sessionCode !== currentSessionCode) return;
+      kioskConfig.photoZoom = photoFraming.validate(data.photoZoom);
+      applyPhotoZoom();
+      populateFramingFields();
+      adminFramingMessage.textContent = photoZoom ? 'Framing saved.' : 'Framing reset to session defaults.';
+    } catch (err) {
+      if (sessionCode === currentSessionCode) adminFramingMessage.textContent = err.message || 'Could not update framing.';
+    } finally {
+      btnFramingSave.disabled = false;
+      btnFramingReset.disabled = false;
+    }
+  }
+
+  adminFraming.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const zoom = photoFraming.validate({ scale: adminPhotoScale.valueAsNumber, marginTop: adminPhotoOffset.valueAsNumber });
+    if (zoom) saveFraming(zoom);
+  });
+  btnFramingReset.addEventListener('click', () => saveFraming(null));
 
   btnAdminCredits.addEventListener('click', async () => {
     const value = adminCredits.value;
