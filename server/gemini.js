@@ -1,14 +1,7 @@
 'use strict';
 
-/**
- * Thin wrapper around the Gemini Nano Banana image model served through
- * Vertex AI. Auth is IAM-based (Application Default Credentials) — there is
- * no API key: on Cloud Run this transparently uses the service's attached
- * service account; locally it uses `gcloud auth application-default login`.
- * No Google AI Studio / personal API key is involved, so request data (and
- * billing) stays inside the configured GCP project.
- */
 const { GoogleAuth } = require('google-auth-library');
+const { readFile } = require('node:fs/promises');
 const { analyzePrompt } = require('./guardrails');
 
 // Model policy: prefer prompt adherence/identity-preservation over raw cost
@@ -64,7 +57,7 @@ const MODEL_ID_PATTERN = /^[a-z0-9][a-z0-9.-]{0,63}$/;
 // if Vertex rejects one as an unknown field we drop it and retry instead of
 // failing the attendee's generation. candidateCount is deliberately absent —
 // it's long-standing and universally supported.
-const OPTIONAL_CONFIG_FIELDS = ['thinkingLevel', 'imageConfig'];
+const OPTIONAL_CONFIG_FIELDS = ['thinkingLevel', 'thinkingConfig', 'imageConfig'];
 
 // Remembers which optional fields a given model/endpoint rejected, so only the
 // first generation after a deploy pays the extra round-trip to discover it —
@@ -73,8 +66,8 @@ const OPTIONAL_CONFIG_FIELDS = ['thinkingLevel', 'imageConfig'];
 // design: it re-learns on restart, so re-adding support needs no code change.
 const unsupportedConfigFields = new Map();
 
-function unsupportedKey(model, location) {
-  return `${model}@${location}`;
+function unsupportedKey(provider, endpoint) {
+  return `${provider}@${endpoint}`;
 }
 
 // Vertex reports rejected fields in snake_case ("Unknown name \"thinking_level\"
@@ -96,9 +89,7 @@ function resolveModel() {
   const override = (process.env.VERTEX_IMAGE_MODEL || '').trim();
   if (!override) return DEFAULT_IMAGE_MODEL;
   if (!MODEL_ID_PATTERN.test(override)) {
-    console.error(
-      `vertex:invalid-model-override value=${JSON.stringify(override.slice(0, 64))} — falling back to ${DEFAULT_IMAGE_MODEL}`
-    );
+    console.error(`vertex:invalid-model-override — falling back to ${DEFAULT_IMAGE_MODEL}`);
     return DEFAULT_IMAGE_MODEL;
   }
   return override;
@@ -108,8 +99,42 @@ function resolveModel() {
  * Cheap readiness check for the health endpoint: resolves the GCP project
  * and confirms a client can be created, without making a billed model call.
  */
+function resolveProvider() {
+  const provider = process.env.IMAGE_PROVIDER === undefined ? 'vertex' : process.env.IMAGE_PROVIDER.trim();
+  if (provider !== 'vertex' && provider !== 'gemini') throw configurationError('Invalid image provider.');
+  return provider;
+}
+
+function resolveGeminiModel() {
+  const model = (process.env.GEMINI_IMAGE_MODEL || '').trim() || DEFAULT_IMAGE_MODEL;
+  if (!MODEL_ID_PATTERN.test(model)) throw configurationError('Invalid Gemini image model.');
+  return model;
+}
+
+function configurationError(message) {
+  const err = new Error(message);
+  err.statusCode = 500;
+  err.publicMessage = 'Image generation is not configured correctly. Please contact an administrator.';
+  return err;
+}
+
+async function resolveGeminiKey() {
+  try {
+    const key = process.env.GEMINI_API_KEY_FILE
+      ? await readFile(process.env.GEMINI_API_KEY_FILE, 'utf8')
+      : process.env.GEMINI_API_KEY || '';
+    return key.trim();
+  } catch (_) {
+    throw configurationError('Gemini API key file could not be read.');
+  }
+}
+
 async function isConfigured() {
   try {
+    if (resolveProvider() === 'gemini') {
+      resolveGeminiModel();
+      return Boolean(await resolveGeminiKey());
+    }
     const projectId = await resolveProjectId();
     await auth.getClient();
     return Boolean(projectId);
@@ -250,34 +275,35 @@ const SAFETY_SETTINGS = [
 ];
 
 async function generateImage({ imageBase64, mimeType, prompt, requestId }) {
-  const rid = requestId || 'no-request-id';
+  const rid = typeof requestId === 'string' && /^[a-zA-Z0-9._:-]{1,80}$/.test(requestId) ? requestId : 'no-request-id';
   const start = Date.now();
-  const model = resolveModel();
+  const provider = resolveProvider();
+  const model = provider === 'vertex' ? resolveModel() : resolveGeminiModel();
   const location = process.env.VERTEX_LOCATION || DEFAULT_LOCATION;
+  let endpoint;
+  let requestHeaders;
 
-  let projectId;
-  let accessToken;
-  try {
-    projectId = await resolveProjectId();
-    const client = await auth.getClient();
-    const tokenResponse = await client.getAccessToken();
-    accessToken = tokenResponse && tokenResponse.token;
-  } catch (authErr) {
-    console.error(`[${rid}] vertex:auth-error ${authErr.message}`);
-    const err = new Error('Vertex AI authentication failed.');
-    err.statusCode = 500;
-    err.publicMessage = 'Image generation is not configured correctly. Please contact an administrator.';
-    throw err;
+  if (provider === 'gemini') {
+    const key = await resolveGeminiKey();
+    if (!key) throw configurationError('Gemini API key is missing.');
+    endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+    requestHeaders = { 'Content-Type': 'application/json', 'x-goog-api-key': key };
+  } else {
+    let projectId;
+    let accessToken;
+    try {
+      projectId = await resolveProjectId();
+      const client = await auth.getClient();
+      const tokenResponse = await client.getAccessToken();
+      accessToken = tokenResponse && tokenResponse.token;
+    } catch (_) {
+      console.error(`[${rid}] vertex:auth-error`);
+      throw configurationError('Vertex AI authentication failed.');
+    }
+    if (!projectId || !accessToken) throw configurationError('Vertex AI not configured: missing project id or access token.');
+    endpoint = endpointForModel(model, projectId, location);
+    requestHeaders = { 'Content-Type': 'application/json', Authorization: `Bearer ${accessToken}` };
   }
-
-  if (!projectId || !accessToken) {
-    const err = new Error('Vertex AI not configured: missing project id or access token.');
-    err.statusCode = 500;
-    err.publicMessage = 'Image generation is not configured correctly. Please contact an administrator.';
-    throw err;
-  }
-
-  const endpoint = endpointForModel(model, projectId, location);
 
   const body = {
     systemInstruction: {
@@ -322,22 +348,31 @@ async function generateImage({ imageBase64, mimeType, prompt, requestId }) {
     ],
   };
 
+  if (provider === 'gemini') {
+    delete body.generationConfig.thinkingLevel;
+    body.generationConfig.thinkingConfig = { thinkingLevel: 'MINIMAL' };
+    body.generationConfig.responseModalities = ['TEXT', 'IMAGE'];
+  }
+
   // Skip fields this model/endpoint already rejected earlier in the process.
-  const knownUnsupported = unsupportedConfigFields.get(unsupportedKey(model, location));
+  const knownUnsupported = unsupportedConfigFields.get(unsupportedKey(provider, endpoint));
   if (knownUnsupported) {
     for (const field of knownUnsupported) delete body.generationConfig[field];
     if (!Object.keys(body.generationConfig).length) delete body.generationConfig;
   }
 
-  console.log(`[${rid}] vertex:request model=${model} project=${projectId} location=${location}`);
+  console.log(`[${rid}] ${provider}:request model=${model}`);
 
-  const requestHeaders = {
-    'Content-Type': 'application/json',
-    Authorization: `Bearer ${accessToken}`,
+  const postBody = async (payload) => {
+    try {
+      return await fetch(endpoint, { method: 'POST', headers: requestHeaders, body: JSON.stringify(payload) });
+    } catch (_) {
+      const err = new Error('Image service connection failed.');
+      err.statusCode = 502;
+      err.publicMessage = 'Image generation failed. Please try again.';
+      throw err;
+    }
   };
-
-  const postBody = (payload) =>
-    fetch(endpoint, { method: 'POST', headers: requestHeaders, body: JSON.stringify(payload) });
 
   let response = await postBody(body);
 
@@ -350,7 +385,12 @@ async function generateImage({ imageBase64, mimeType, prompt, requestId }) {
   // stays visible rather than silently degrading forever.
   for (let attempt = 0; response.status === 400 && attempt < OPTIONAL_CONFIG_FIELDS.length; attempt += 1) {
     const rejected = await response.text().catch(() => '');
-    const unknownFields = parseUnknownFieldNames(rejected).filter((f) => OPTIONAL_CONFIG_FIELDS.includes(f));
+    const names = parseUnknownFieldNames(rejected);
+    if (provider === 'gemini' && names.includes('thinkingLevel') && /generation_config\.thinking_config/i.test(rejected)) {
+      names.push('thinkingConfig');
+    }
+    const unknownFields = names.filter((f) =>
+      OPTIONAL_CONFIG_FIELDS.includes(f) && Object.hasOwn(body.generationConfig, f));
 
     // A 400 that isn't about our optional knobs (bad image, malformed request)
     // won't be fixed by retrying — fall through to normal error handling.
@@ -360,11 +400,11 @@ async function generateImage({ imageBase64, mimeType, prompt, requestId }) {
     }
 
     console.error(
-      `[${rid}] vertex:dropping-unsupported-config model=${model} fields=${unknownFields.join(',')}`
+      `[${rid}] ${provider}:dropping-unsupported-config model=${model} fields=${unknownFields.join(',')}`
     );
 
     // Remember for subsequent requests so only this one pays the retry cost.
-    const key = unsupportedKey(model, location);
+    const key = unsupportedKey(provider, endpoint);
     const remembered = unsupportedConfigFields.get(key) || new Set();
     for (const field of unknownFields) remembered.add(field);
     unsupportedConfigFields.set(key, remembered);
@@ -375,11 +415,10 @@ async function generateImage({ imageBase64, mimeType, prompt, requestId }) {
     response = await postBody(body);
   }
 
-  console.log(`[${rid}] vertex:response model=${model} status=${response.status} latencyMs=${Date.now() - start}`);
+  console.log(`[${rid}] ${provider}:response model=${model} status=${response.status} latencyMs=${Date.now() - start}`);
 
   if (!response.ok) {
-    const errText = await response.text().catch(() => '');
-    const err = new Error(`Vertex AI error: ${response.status}`);
+    const err = new Error(`Image service error: ${response.status}`);
     err.statusCode = response.status === 429 ? 429 : 502;
     if (response.status === 429) {
       err.publicMessage = 'The image service is busy right now. Please try again in a moment.';
@@ -390,22 +429,30 @@ async function generateImage({ imageBase64, mimeType, prompt, requestId }) {
       err.publicMessage =
         'Image generation is not configured correctly (model unavailable). Please contact an administrator.';
       console.error(
-        `[${rid}] vertex:model-not-found model=${model} location=${location} — check the model id exists and is served in this location`
+        `[${rid}] ${provider}:model-not-found model=${model}`
       );
     } else {
       err.publicMessage = 'Image generation failed. Please try again.';
     }
     // Log only the status/short reason, never the request body (contains the photo).
-    console.error(`[${rid}] vertex:non-ok model=${model} status=${response.status} body=${errText.slice(0, 300)}`);
+    console.error(`[${rid}] ${provider}:non-ok model=${model} status=${response.status}`);
     throw err;
   }
 
-  const data = await response.json();
+  let data;
+  try {
+    data = await response.json();
+  } catch (_) {
+    const err = new Error('Image service returned an invalid response.');
+    err.statusCode = 502;
+    err.publicMessage = 'Image generation failed. Please try again.';
+    throw err;
+  }
 
   // The prompt or the input image itself may be blocked before any candidate
   // is produced (e.g. promptFeedback.blockReason === 'SAFETY').
-  if (data.promptFeedback && data.promptFeedback.blockReason) {
-    const err = new Error(`Vertex AI blocked request: ${data.promptFeedback.blockReason}`);
+  if (data && data.promptFeedback && data.promptFeedback.blockReason) {
+    const err = new Error(`Image service blocked request.`);
     err.statusCode = 400;
     err.publicMessage = 'This request was blocked by the content safety system. Please try a different description.';
     throw err;
@@ -418,17 +465,14 @@ async function generateImage({ imageBase64, mimeType, prompt, requestId }) {
   if (!imagePart) {
     // A candidate finishing with reason SAFETY/PROHIBITED_CONTENT etc. also means no image.
     if (candidate && candidate.finishReason && candidate.finishReason !== 'STOP') {
-      const err = new Error(`Vertex AI finished without image: ${candidate.finishReason}`);
+      const err = new Error('Image service finished without an image.');
       err.statusCode = 400;
       err.publicMessage = 'This request was blocked by the content safety system. Please try a different description.';
       throw err;
     }
-    const textPart = parts.find((p) => p.text);
-    const err = new Error('Vertex AI returned no image.');
+    const err = new Error('Image service returned no image.');
     err.statusCode = 502;
-    err.publicMessage = textPart && textPart.text
-      ? `The AI declined to generate this image: ${textPart.text.slice(0, 200)}`
-      : 'The AI did not return an image. Please try a different prompt.';
+    err.publicMessage = 'The AI did not return an image. Please try a different prompt.';
     throw err;
   }
 

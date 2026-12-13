@@ -1,7 +1,13 @@
 # Setup & Installation Guide (Windows)
 
 Step-by-step instructions to get **create-me** running on the booth laptop,
-from a clean Windows machine to a working kiosk. Follow these in order.
+from a clean Windows machine to a working kiosk. The numbered authentication
+steps below describe Vertex AI. To use a Gemini Developer API key instead, add
+`IMAGE_PROVIDER=gemini` and `GEMINI_API_KEY` to the ignored project `.env`,
+then run `docker compose up --build`; no GCP ADC file is needed. API billing
+is separate from Google AI subscriptions. Never commit or share the key.
+
+For AWS deployment and the shared proxy, see [DEPLOY.md](DEPLOY.md).
 
 ---
 
@@ -33,11 +39,10 @@ from a clean Windows machine to a working kiosk. Follow these in order.
 
 ## 2. Authenticate to your GCP project
 
-This app calls Google's Gemini 2.5 Flash Image model through **Vertex AI**
-rather than a personal Google AI Studio API key, so image data and billing
-stay inside your GCP project. You authenticate with your own Google
-account via Application Default Credentials (ADC) — no key to copy/paste or
-protect like a password.
+This section describes Vertex AI authentication. The app defaults to Nano Banana
+2.1; local Gemini Developer API users can skip this section and use the
+configuration at the top of this guide. Vertex uses Application Default
+Credentials (ADC) instead of a personal API key.
 
 1. Install the [Google Cloud CLI](https://cloud.google.com/sdk/docs/install)
    if it isn't already on this laptop.
@@ -86,7 +91,7 @@ Open **PowerShell**, `cd` into the project folder, then:
 
 ```powershell
 docker build -t create-me .
-docker run -p 3000:3000 `
+docker run -p 3000:8080 `
   -e VERTEX_PROJECT_ID=your-gcp-project-id `
   -e OPERATOR_PIN=4821 `
   -e GOOGLE_APPLICATION_CREDENTIALS=/gcp/adc.json `
@@ -109,7 +114,7 @@ if you'll restart it often):
 $env:VERTEX_PROJECT_ID = "your-gcp-project-id"
 $env:ADC_PATH = "$env:APPDATA\gcloud\application_default_credentials.json"
 $env:OPERATOR_PIN = "4821"
-docker compose up --build
+docker compose -f docker-compose.yml -f docker-compose.vertex.yml up --build
 ```
 
 To stop the app: press `Ctrl+C` in that window, or `docker compose down` if

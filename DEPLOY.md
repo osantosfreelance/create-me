@@ -2,12 +2,16 @@
 
 CREATE ME can be hosted on **Google Cloud Run** (`scripts/gcp.ps1`, photos in a
 GCS bucket) or on an **AWS Lightsail** instance (`scripts/aws.ps1`, photos on
-the instance's local disk). Both call Gemini via **Vertex AI**, so you need a
-GCP project with billing enabled either way.
+the instance's local disk). Cloud Run uses Vertex AI; Lightsail uses the Gemini
+Developer API and a Google AI Studio API key, billed separately from AWS.
 
 ## Google Cloud Run
 
 ### Quick Deploy
+
+The canonical Cloud Build configuration is `deploy/gcp/cloudbuild.yaml`; the
+root `cloudbuild.yaml` remains supported for existing triggers. Both target
+Cloud Run, not Docker Compose.
 
 ```powershell
 pwsh .\scripts\gcp.ps1 -Action deploy -ProjectId YOUR_PROJECT_ID -SessionCodes "my-event:1"
@@ -144,44 +148,49 @@ gcloud run services update create-me --region europe-west1 --update-env-vars VER
 
 ## AWS Lightsail
 
-Runs on one Lightsail instance: the app in Docker behind Caddy (automatic
-Let's Encrypt HTTPS), with saved photos on the instance's local disk at
-`/opt/create-me/data`. No S3 is used.
+The AWS stack uses the Gemini Developer API, never Vertex AI. Create a Google
+AI Studio API key with API billing enabled and put `GEMINI_API_KEY` in the
+ignored local `.env`. Google API usage is billed separately from Lightsail and
+any Google AI subscription. The key is synchronized on every deploy; it is
+stored in a protected file on the instance, readable by the application and
+instance root/Docker administrators. Do not commit or share it.
 
-### Prerequisites
-
-- An Ubuntu 22.04/24.04 Lightsail instance with 1 GB of RAM or more, a
-  **static IP**, and its SSH key.
-- OpenSSH (`ssh`/`scp`) and `git` locally. The `aws` CLI is optional; it is
-  only used to open ports 80/443.
-- A GCP service-account key JSON with `roles/aiplatform.user` (Vertex AI
-  User). See [README](README.md#deploying-to-aws-lightsail) for the
-  `gcloud` commands.
-
-### Deploy
+The shared setup runs Create Me behind Chord Assistant's Caddy on a private
+Docker network. Point a separate DNS hostname at the instance's static IP and
+set the same hostname as `CREATE_ME_DOMAIN` in Chord Assistant's deployment
+configuration and `-Domain` below. Deploy the updated Chord Assistant first;
+its existing applications remain available if Create Me is stopped. Caddy
+provides HTTPS and proxies WebSockets. See the Chord Assistant README.
 
 ```powershell
-pwsh .\scripts\aws.ps1 -Action setup  -HostName 203.0.113.10 -KeyPath ~\.ssh\lightsail.pem -InstanceName create-me
-pwsh .\scripts\aws.ps1 -Action deploy -HostName 203.0.113.10 -KeyPath ~\.ssh\lightsail.pem `
-  -GcpKeyPath .\vertex-sa.json -SessionCodes "my-event:1" -OperatorPin 4821
+pwsh .\scripts\aws.ps1 -Action setup -HostName <instance-ip> -KeyPath <ssh-key>
+pwsh .\scripts\aws.ps1 -Action deploy -HostName <instance-ip> -KeyPath <ssh-key> `
+  -Shared -Domain <create-me-hostname> -EnvPath .\.env -SessionCodes "my-event:1"
 ```
 
-The kiosk is then served at `https://203-0-113-10.sslip.io/` (or at
-`-Domain`, if you pass one), and the portal at `/portal`. `deploy` uploads
-the current **commit** (`git archive HEAD`), so commit your changes first.
-Unlike Cloud Run, the operator PIN is written to the instance's env file
-and survives redeploys; re-run `deploy` to change it.
+The script deploys committed `HEAD` only. The shared Docker network is created
+idempotently and retained when either application is stopped. For a separate
+server without an existing proxy, omit `-Shared` to start Create Me's own Caddy.
+Optionally pass `-GeminiImageModel <model-id>` to override the model. Rotate
+keys by updating the local `.env` and redeploying. `/api/health` confirms only
+whether a key is configured, not whether it is valid.
+
+After deployment verify both Chord Assistant sites, then Create Me's HTTPS,
+camera, WebSockets and saved photos. A generation makes two billed API calls;
+confirm billing and output with a single authorized test. For rollback,
+redeploy the prior committed versions and configuration in each repository;
+never delete the shared network while either app uses it. Photos are kept at
+`/opt/create-me/data`; back them up before deleting the instance.
 
 ### Operations
 
 ```powershell
-pwsh .\scripts\aws.ps1 -Action backup  -HostName 203.0.113.10 -KeyPath ~\.ssh\lightsail.pem -BackupPath C:\backups\create-me
-pwsh .\scripts\aws.ps1 -Action restore -HostName 203.0.113.10 -KeyPath ~\.ssh\lightsail.pem -BackupPath C:\backups\create-me
-pwsh .\scripts\aws.ps1 -Action database-reset -HostName 203.0.113.10 -KeyPath ~\.ssh\lightsail.pem -Force
-pwsh .\scripts\aws.ps1 -Action logs     -HostName 203.0.113.10 -KeyPath ~\.ssh\lightsail.pem
-pwsh .\scripts\aws.ps1 -Action teardown -HostName 203.0.113.10 -KeyPath ~\.ssh\lightsail.pem
+pwsh .\scripts\aws.ps1 -Action backup  -HostName <instance-ip> -KeyPath <ssh-key> -BackupPath C:\backups\create-me
+pwsh .\scripts\aws.ps1 -Action restore -HostName <instance-ip> -KeyPath <ssh-key> -BackupPath C:\backups\create-me
+pwsh .\scripts\aws.ps1 -Action database-reset -HostName <instance-ip> -KeyPath <ssh-key> -Force
+pwsh .\scripts\aws.ps1 -Action logs -HostName <instance-ip> -KeyPath <ssh-key>
+pwsh .\scripts\aws.ps1 -Action teardown -HostName <instance-ip> -KeyPath <ssh-key>
 ```
 
-`teardown` only removes the containers. Photos stay on the instance until you
-delete it, and deleting the instance destroys its disk, so **back up first**.
-Also release the static IP, or it keeps being billed.
+Teardown removes only Create Me containers and retains photos and the shared
+network. Database reset and restore replace or delete saved photos.

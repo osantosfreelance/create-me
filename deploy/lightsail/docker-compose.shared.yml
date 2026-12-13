@@ -1,0 +1,15 @@
+services:
+  app:
+    networks:
+      default: {}
+      shared:
+        aliases:
+          - create-me-app
+  caddy:
+    profiles:
+      - standalone
+
+networks:
+  shared:
+    external: true
+    name: create-me-shared

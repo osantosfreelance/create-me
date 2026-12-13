@@ -16,7 +16,7 @@
  * polling.
  *
  * Subscriber state is per-process, so the service must run as a single
- * instance (see scripts/gcp.ps1 / cloudbuild.yaml). Scaling out would
+ * instance (see scripts/gcp.ps1 / deploy/gcp/cloudbuild.yaml). Scaling out would
  * require an external fan-out such as Pub/Sub or Redis.
  */
 

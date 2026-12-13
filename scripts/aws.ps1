@@ -10,9 +10,7 @@
   no S3 bucket is involved. Back them up with -Action backup before deleting
   the instance.
 
-  Image generation still uses Gemini on Vertex AI, so the instance needs GCP
-  credentials: pass -GcpKeyPath with a service-account key JSON (role
-  "Vertex AI User", roles/aiplatform.user) or an authorized-user ADC file.
+  Image generation uses the Gemini Developer API key from the local .env.
 
   Prerequisites (local): OpenSSH client (ssh, scp), git, tar.
   Prerequisites (AWS): a Lightsail instance (Ubuntu 22.04/24.04, >= 1 GB RAM)
@@ -31,7 +29,7 @@
 .EXAMPLE
   pwsh ./scripts/aws.ps1 -Action setup  -HostName 203.0.113.10 -KeyPath ~/.ssh/lightsail.pem -InstanceName create-me
   pwsh ./scripts/aws.ps1 -Action deploy -HostName 203.0.113.10 -KeyPath ~/.ssh/lightsail.pem `
-    -GcpKeyPath ./vertex-sa.json -VertexProjectId YOUR_PROJECT_ID -SessionCodes "my-event:1" -OperatorPin 4821
+    -EnvPath ./.env -SessionCodes "my-event:1" -OperatorPin 4821
   pwsh ./scripts/aws.ps1 -Action backup -HostName 203.0.113.10 -KeyPath ~/.ssh/lightsail.pem -BackupPath C:\backups\create-me
 #>
 [CmdletBinding()]
@@ -57,9 +55,9 @@ param(
   [string]$SessionCodes = "demo:1",
   [string]$OperatorPin,
 
-  [string]$VertexProjectId,
-  [string]$VertexLocation,
-  [string]$GcpKeyPath,
+  [string]$EnvPath = ".env",
+  [string]$GeminiImageModel,
+  [switch]$Shared,
 
   # Lightsail instance name; when set and the aws CLI is available, setup
   # opens ports 80/443 on the instance firewall.
@@ -72,7 +70,7 @@ param(
 $ErrorActionPreference = "Stop"
 $RemoteRoot = "/opt/create-me"
 $ComposeFile = "$RemoteRoot/app/deploy/lightsail/docker-compose.yml"
-$Compose = "sudo docker compose --env-file $RemoteRoot/app.env -f $ComposeFile"
+$Compose = 'sudo docker compose --env-file /opt/create-me/app.env -f /opt/create-me/app/deploy/lightsail/docker-compose.yml $(if [ -f /opt/create-me/shared-mode ]; then printf %s "-f /opt/create-me/app/deploy/lightsail/docker-compose.shared.yml"; fi)'
 $Target = "$User@$HostName"
 
 $sshOpts = @("-o", "StrictHostKeyChecking=accept-new", "-o", "ServerAliveInterval=30")
@@ -99,6 +97,17 @@ function Get-SiteAddress {
   if ($Domain) { return $Domain }
   if ($HostName -match '^\d{1,3}(\.\d{1,3}){3}$') { return ($HostName -replace '\.', '-') + ".sslip.io" }
   return $HostName
+}
+
+function Get-GeminiKey([string]$Path) {
+  if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw "Env file not found." }
+  $matches = @([IO.File]::ReadAllLines((Resolve-Path -LiteralPath $Path).Path) | Where-Object { $_ -match '^\s*(?:export\s+)?GEMINI_API_KEY\s*=' })
+  if ($matches.Count -ne 1) { throw "Env file must contain exactly one GEMINI_API_KEY." }
+  $value = ($matches[0] -replace '^\s*(?:export\s+)?GEMINI_API_KEY\s*=\s*', '').Trim()
+  if ($value -match '^(["''])([^"'']*)\1\s*(?:#.*)?$') { $value = $Matches[2] }
+  else { $value = ($value -replace '\s+#.*$', '').Trim() }
+  if ($value -notmatch '^[A-Za-z0-9_.-]+$') { throw "GEMINI_API_KEY is empty or has an unsupported format." }
+  return $value
 }
 
 function Assert-Value([string]$Value, [string]$Message) {
@@ -141,24 +150,34 @@ sudo docker --version
   }
 
   "deploy" {
-    Assert-Value $GcpKeyPath "-GcpKeyPath is required: a GCP service-account key JSON with the Vertex AI User role."
-    if (-not (Test-Path $GcpKeyPath)) { throw "GCP key file not found: $GcpKeyPath" }
-    if (-not $VertexProjectId) {
-      $keyJson = Get-Content $GcpKeyPath -Raw | ConvertFrom-Json
-      $VertexProjectId = $keyJson.project_id
-      Assert-Value $VertexProjectId "-VertexProjectId is required (it couldn't be read from the key file)."
-    }
+    $geminiKey = Get-GeminiKey $EnvPath
+    $siteAddress = Get-SiteAddress
+    if ($siteAddress.Length -gt 253 -or $siteAddress -notmatch '^(?=.{1,253}$)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$') { throw "A valid DNS hostname is required for deployment." }
+    if ($Shared -and -not $Domain) { throw "-Domain is required in shared mode." }
+    if ($SessionCodes -match '[\r\n]' -or $OperatorPin -match '[\r\n]') { throw "Configuration values cannot contain newlines." }
+    if ($GeminiImageModel -and $GeminiImageModel -notmatch '^[a-z0-9][a-z0-9.-]{0,63}$') { throw "Invalid Gemini image model ID." }
     if ($SessionCodes -eq "demo:1") {
       Write-Warning "Using the default session code 'demo'. Pass -SessionCodes for a real event."
     }
 
-    $siteAddress = Get-SiteAddress
     $repoRoot = (& git rev-parse --show-toplevel).Trim()
     $status = & git -C $repoRoot status --porcelain
     if ($status) { Write-Warning "Uncommitted changes are NOT deployed - only HEAD is uploaded." }
+    $envFullPath = (Resolve-Path -LiteralPath $EnvPath).Path
+    $repoPrefix = $repoRoot.TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
+    if ($envFullPath.StartsWith($repoPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+      $relativeEnvPath = $envFullPath.Substring($repoPrefix.Length).Replace('\', '/')
+      if (& git -C $repoRoot ls-files -- $relativeEnvPath) { throw "The selected env file must not be tracked or included in the deployment archive." }
+    }
+    if (& git -C $repoRoot ls-files -- .env) { throw "The repository's .env must not be tracked or included in the deployment archive." }
+    $committedProvider = & git -C $repoRoot show HEAD:server/gemini.js
+    if ($LASTEXITCODE -ne 0 -or ($committedProvider -join "`n") -notmatch 'GEMINI_API_KEY_FILE' -or ($committedProvider -join "`n") -notmatch 'IMAGE_PROVIDER') {
+      throw "Committed application must support IMAGE_PROVIDER and GEMINI_API_KEY_FILE before AWS deployment."
+    }
 
     $tmp = Join-Path ([IO.Path]::GetTempPath()) ("create-me-" + [guid]::NewGuid().ToString("N"))
     New-Item -ItemType Directory -Path $tmp | Out-Null
+    $remoteTemp = "/tmp/create-me-" + [guid]::NewGuid().ToString("N")
     try {
       $archive = Join-Path $tmp "app.tar.gz"
       & git -C $repoRoot archive --format=tar.gz -o $archive HEAD
@@ -166,39 +185,49 @@ sudo docker --version
 
       $envLines = @(
         "SITE_ADDRESS=$siteAddress",
-        "SESSION_CODES=$SessionCodes",
-        "VERTEX_PROJECT_ID=$VertexProjectId"
+        "SESSION_CODES=$SessionCodes"
       )
-      if ($VertexLocation) { $envLines += "VERTEX_LOCATION=$VertexLocation" }
       if ($OperatorPin) { $envLines += "OPERATOR_PIN=$OperatorPin" }
+      if ($GeminiImageModel) { $envLines += "GEMINI_IMAGE_MODEL=$GeminiImageModel" }
       $envFile = Join-Path $tmp "app.env"
       [IO.File]::WriteAllText($envFile, (($envLines -join "`n") + "`n"))
 
+      Invoke-Remote "set -euo pipefail; umask 077; mkdir $remoteTemp"
       Write-Host "Uploading code and configuration..."
-      Copy-ToRemote $archive "/tmp/create-me-app.tar.gz"
-      Copy-ToRemote $envFile "/tmp/create-me-app.env"
-      Copy-ToRemote (Resolve-Path $GcpKeyPath).Path "/tmp/create-me-gcp.json"
-    } finally {
-      Remove-Item -Recurse -Force $tmp
-    }
+      Copy-ToRemote $archive "$remoteTemp/app.tar.gz"
+      Copy-ToRemote $envFile "$remoteTemp/app.env"
 
-    Write-Host "Building and starting containers (first build takes a few minutes)..."
-    Invoke-Remote @"
+      $secretCommand = 'sudo sh -c ''set -eu; umask 077; install -d -m 711 -o root -g root /opt/create-me/secrets; t=$(mktemp /opt/create-me/secrets/.gemini-api-key.XXXXXXXX); trap "rm -f $t" EXIT HUP INT TERM; head -c KEY_LENGTH > "$t"; test "$(wc -c < "$t")" -eq KEY_LENGTH; chown 1001:1001 "$t"; chmod 400 "$t"; mv -f "$t" /opt/create-me/secrets/gemini-api-key'''.Replace('KEY_LENGTH', [string]$geminiKey.Length)
+      $geminiKey | & ssh @sshOpts $Target $secretCommand
+      if ($LASTEXITCODE -ne 0) { throw "Gemini key upload failed." }
+
+      $modeCommand = if ($Shared) {
+        'sudo docker network inspect create-me-shared >/dev/null 2>&1 || sudo docker network create create-me-shared >/dev/null 2>&1 || sudo docker network inspect create-me-shared >/dev/null; sudo docker compose --env-file /opt/create-me/app.env -f /opt/create-me/app/deploy/lightsail/docker-compose.yml stop caddy; sudo docker compose --env-file /opt/create-me/app.env -f /opt/create-me/app/deploy/lightsail/docker-compose.yml rm -f caddy; sudo touch /opt/create-me/shared-mode'
+      } else {
+        'sudo rm -f /opt/create-me/shared-mode'
+      }
+      Write-Host "Building and starting containers (first build takes a few minutes)..."
+      Invoke-Remote @"
 set -euo pipefail
 sudo rm -rf $RemoteRoot/app && sudo mkdir -p $RemoteRoot/app $RemoteRoot/data
-sudo tar -xzf /tmp/create-me-app.tar.gz -C $RemoteRoot/app
-sudo install -m 600 -o root -g root /tmp/create-me-app.env $RemoteRoot/app.env
-# Readable by the container's appuser (uid 1001) only.
-sudo install -m 400 -o 1001 -g 1001 /tmp/create-me-gcp.json $RemoteRoot/gcp-credentials.json
+sudo tar -xzf $remoteTemp/app.tar.gz -C $RemoteRoot/app
+sudo install -m 600 -o root -g root $remoteTemp/app.env $RemoteRoot/app.env
 sudo chown -R 1001:1001 $RemoteRoot/data
-rm -f /tmp/create-me-app.tar.gz /tmp/create-me-app.env /tmp/create-me-gcp.json
-$Compose up -d --build --remove-orphans
-sudo docker image prune -f >/dev/null
+$modeCommand
+$Compose up -d --build --force-recreate
 $Compose ps
 "@
-    Write-Host ""
-    Write-Host "Deployed. Kiosk: https://$siteAddress/   Portal: https://$siteAddress/portal"
-    Write-Host "The HTTPS certificate is issued on first request; allow ~30 seconds."
+    } finally {
+      $geminiKey = $null
+      Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+      Invoke-Remote "rm -rf $remoteTemp"
+    }
+    if ($Shared) {
+      Write-Host "Deployed in shared mode. Configure the external proxy for https://$siteAddress/ using create-me-app:8080."
+    } else {
+      Write-Host "Deployed. Kiosk: https://$siteAddress/   Portal: https://$siteAddress/portal"
+      Write-Host "The HTTPS certificate is issued on first request; allow ~30 seconds."
+    }
   }
 
   "backup" {

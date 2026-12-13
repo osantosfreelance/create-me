@@ -21,13 +21,12 @@ services:
       - PORT=8080
       - FORCE_HTTP=true
       - DATA_DIR=/data
-      # Vertex AI credentials uploaded by aws.ps1 (service-account key or
-      # gcloud ADC file) — there's no GCP metadata server on AWS.
-      - GOOGLE_APPLICATION_CREDENTIALS=/gcp/credentials.json
+      - IMAGE_PROVIDER=gemini
+      - GEMINI_API_KEY_FILE=/run/secrets/gemini-api-key
     volumes:
       # Instance disk; owned by uid 1001 (the container's appuser).
       - /opt/create-me/data:/data
-      - /opt/create-me/gcp-credentials.json:/gcp/credentials.json:ro
+      - /opt/create-me/secrets/gemini-api-key:/run/secrets/gemini-api-key:ro
     expose:
       - "8080"
 

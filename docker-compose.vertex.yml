@@ -1,0 +1,6 @@
+services:
+  create-me:
+    environment:
+      - GOOGLE_APPLICATION_CREDENTIALS=/gcp/adc.json
+    volumes:
+      - ${ADC_PATH:?ADC_PATH must reference your ADC file}:/gcp/adc.json:ro

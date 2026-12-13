@@ -5,16 +5,11 @@ webcam selfie, describe how they want to look (e.g. _"Make me a man with a
 long beard, steampunk background"_), and get back an AI-edited version of
 their photo — which they can save on the spot.
 
-- **Image generation:** [Google Gemini Nano Banana 2.1](https://ai.google.dev/) —
-  image-to-image editing with improved prompt adherence (chosen over the
-  cheaper gemini-2.5-flash-image specifically because it follows the
-  identity-preservation instructions in `server/gemini.js` more reliably),
-  called via **Vertex AI** using the deployment's own GCP IAM identity (no
-  API key, no personal Google AI Studio account — request data and billing
-  stay inside your GCP project).
-- **Runs on:** a single booth laptop, packaged as one Docker container — the
-  only outbound network call is to Vertex AI (`aiplatform.googleapis.com`),
-  so the laptop needs internet access. It can also be hosted on
+- **Image generation:** [Google Gemini Nano Banana 2.1](https://ai.google.dev/),
+  using either the Gemini Developer API with an AI Studio API key or Vertex AI
+  with GCP credentials. Both generate two variants per request.
+- **Runs on:** a single booth laptop, packaged as one Docker container. Image
+  generation requires internet access. It can also be hosted on
   [Google Cloud Run](#deploying-to-google-cloud-run) or an
   [AWS Lightsail](#deploying-to-aws-lightsail) instance.
 - **Privacy:** no prompts and no image bytes are ever logged, and photos pass
@@ -28,11 +23,9 @@ their photo — which they can save on the spot.
 ## Requirements
 
 - Docker Desktop (or Docker Engine) installed on the booth laptop.
-- Internet access at the venue (calls Vertex AI).
+- Internet access at the venue.
 - A webcam and a browser that supports `getUserMedia` (Chrome/Edge recommended).
-- A GCP project with billing enabled and the Vertex AI API available — see
-  [Deploying to Google Cloud Run](#deploying-to-google-cloud-run). For local
-  dev, the `gcloud` CLI and a Google account with access to that project.
+- A billed Gemini Developer API key, or a GCP project with Vertex AI enabled.
 
 > **New to this project or setting up for the first time?** See
 > [`SETUP.md`](./SETUP.md) for a detailed, step-by-step Windows installation
@@ -41,41 +34,21 @@ their photo — which they can save on the spot.
 
 ## Running on the booth laptop
 
-The booth laptop runs this container pointed at a GCP project where Vertex AI
-is enabled (see [Deploying to Google Cloud Run](#deploying-to-google-cloud-run)
-for the one-time project setup). Locally this uses your own IAM identity via
-Application Default Credentials (ADC) instead of a Cloud Run service account.
+For Gemini Developer API, set `IMAGE_PROVIDER=gemini` and `GEMINI_API_KEY`
+in the ignored local `.env`, then run `docker compose up --build`. Set
+`GEMINI_IMAGE_MODEL` optionally; the default is `gemini-nano-banana-2.1`.
+The key is server-side only, and API usage is billed separately from a Google
+AI subscription. `GET /api/health` checks configuration presence, not validity.
 
-1. Authenticate once on the host machine (opens a browser sign-in):
+For Vertex AI (the default), authenticate with `gcloud auth application-default
+login`, set `VERTEX_PROJECT_ID` and `ADC_PATH`, then run:
 
-   ```powershell
-   gcloud auth application-default login
-   ```
+```powershell
+docker compose -f docker-compose.yml -f docker-compose.vertex.yml up --build
+```
 
-2. Build and run the container, pointing it at your GCP project:
-
-   ```powershell
-   docker build -t create-me .
-   docker run -p 3000:3000 `
-     -e VERTEX_PROJECT_ID=your-gcp-project-id `
-     -e GOOGLE_APPLICATION_CREDENTIALS=/gcp/adc.json `
-     -v "$env:APPDATA\gcloud\application_default_credentials.json:/gcp/adc.json:ro" `
-     create-me
-   ```
-
-   Or with docker-compose:
-
-   ```powershell
-   $env:VERTEX_PROJECT_ID = "your-gcp-project-id"
-   $env:ADC_PATH = "$env:APPDATA\gcloud\application_default_credentials.json"
-   docker compose up --build
-   ```
-
-3. Open a browser at `http://localhost:3000` on the booth laptop.
-4. For kiosk mode, launch the browser fullscreen pointed at that URL, e.g.
-   in Chrome: `chrome --kiosk http://localhost:3000`. See
-   [Kiosk mode](#kiosk-mode) for the operator menu and other kiosk features.
-5. Grant camera permission when prompted (first launch only).
+Open `http://localhost:3000`, allow camera access, and optionally launch the
+browser in kiosk mode. See [Kiosk mode](#kiosk-mode).
 
 To reset between events, clear the saved-photo store: remove the Docker
 volume (`docker compose down -v`) or empty the GCS bucket. Restarting the
@@ -421,58 +394,18 @@ HTTPS). **Saved photos are stored on the instance's own disk** at
 `/opt/create-me/data`, so no S3 bucket is needed. See
 `deploy/lightsail/docker-compose.yml` and `deploy/lightsail/Caddyfile`.
 
-Image generation still goes through Vertex AI. You also need a GCP project
-with the Vertex AI API enabled and a **service-account key** with the
-*Vertex AI User* role (`roles/aiplatform.user`):
+AWS uses the Gemini Developer API, not Vertex AI. Put the rotated
+`GEMINI_API_KEY` in the ignored local `.env`; the deploy script securely
+updates the instance copy on each deployment. The Google API is billed
+separately from the Lightsail instance. See [DEPLOY.md](DEPLOY.md#aws-lightsail)
+for shared-proxy setup, DNS, and the deployment commands.
 
-```powershell
-gcloud services enable aiplatform.googleapis.com --project YOUR_PROJECT_ID
-gcloud iam service-accounts create create-me-vertex --project YOUR_PROJECT_ID
-gcloud projects add-iam-policy-binding YOUR_PROJECT_ID `
-  --member serviceAccount:create-me-vertex@YOUR_PROJECT_ID.iam.gserviceaccount.com `
-  --role roles/aiplatform.user
-gcloud iam service-accounts keys create .\vertex-sa.json `
-  --iam-account create-me-vertex@YOUR_PROJECT_ID.iam.gserviceaccount.com
-```
-
-Keep `vertex-sa.json` out of git, and delete the key after the event.
-
-### Steps
-
-1. In the Lightsail console, create an **Ubuntu 22.04/24.04** instance with
-   1 GB of RAM or more, attach a **static IP**, and download the SSH key pair.
-2. Install Docker and open ports 80/443. `-InstanceName` uses the `aws` CLI
-   if it is installed; otherwise, open the ports in the instance's *Networking* tab:
-
-   ```powershell
-   pwsh .\scripts\aws.ps1 -Action setup -HostName 203.0.113.10 -KeyPath ~\.ssh\lightsail.pem -InstanceName create-me
-   ```
-
-3. Deploy the current commit. Uncommitted changes are not uploaded:
-
-   ```powershell
-   pwsh .\scripts\aws.ps1 -Action deploy -HostName 203.0.113.10 -KeyPath ~\.ssh\lightsail.pem `
-     -GcpKeyPath .\vertex-sa.json -SessionCodes "my-event:1" -OperatorPin 4821
-   ```
-
-   Without `-Domain`, the site is served at `https://203-0-113-10.sslip.io`, a
-   free wildcard DNS name for the IP. To use your own domain, point an A
-   record at the static IP and pass `-Domain booth.example.com`.
-   `-VertexProjectId` defaults to the key file's `project_id`.
-
-| Action | What it does |
-| --- | --- |
-| `setup` | Installs Docker, creates `/opt/create-me`, adds a 1 GB swap file, and optionally opens ports 80/443. |
-| `deploy` | Uploads HEAD (`git archive`), writes `/opt/create-me/app.env` and the GCP key, and runs `docker compose up -d --build`. Re-run it to update the app or to change the codes or PIN. |
-| `backup` | Downloads `/opt/create-me/data` as a timestamped `.tar.gz` into `-BackupPath`. |
-| `restore` | Replaces the instance's data with a backup (a file, or the newest one in a folder) and restarts. |
-| `database-reset` | Deletes every saved photo and restarts the app. Requires `-Force`. |
-| `logs` | Follows the app and Caddy logs. |
-| `teardown` | Stops and removes the containers. Photos stay on disk until you delete the instance. |
-
-**Costs:** the Lightsail instance has a flat monthly price, and Vertex AI calls
-are billed to your GCP project as usual. Back up photos before deleting the
-instance, because its disk (and every saved photo) is deleted with it.
+The deployment script uploads committed `HEAD`, so uncommitted changes are not
+deployed. On a shared host, configure Chord Assistant's Caddy with a separate
+hostname and the shared Docker network before opening the booth. See the
+[Lightsail deployment guide](DEPLOY.md#aws-lightsail) for current commands.
+Back up `/opt/create-me/data` before deleting an instance; deleting the
+instance destroys its saved photos.
 
 ## App flow
 
@@ -485,9 +418,8 @@ instance, because its disk (and every saved photo) is deleted with it.
    button reads "Continue" while both are empty (keeps the original photo, no
    AI call) and switches to "Generate" once a preset is picked or text is
    entered (sends the photo + preset id + text to the backend).
-3. **Loading** — backend calls Vertex AI server-side using the deployment's own
-   IAM identity (no API key ever exists in the browser or in a shareable form),
-   generating two variants in parallel.
+3. **Loading** — backend calls the configured image provider server-side,
+   generating two variants in parallel. Credentials never reach the browser.
 4. **Result** — a before/after wipe reveals the AI version; the attendee picks
    one of the two variants and can drag across the photo to compare. "Back"
    returns to the prompt to tweak and regenerate, "Cancel" starts over and
@@ -521,21 +453,19 @@ reclaims the space. If you add or remove controls on a screen, re-check its
 
 ## Cost estimate
 
-This app uses **Gemini Nano Banana 2.1**, priced per generated image and
-resolution tier (check [Vertex AI generative AI pricing](https://cloud.google.com/vertex-ai/generative-ai/pricing)
-for current rates — it was chosen over the cheaper gemini-2.5-flash-image for
-better instruction-following/identity preservation, see `server/gemini.js`).
-For an event with ~200 attendees generating once each, budget for
-roughly 200-400 generation requests once retries/regenerates are included.
-**Each request produces two images** (the attendee picks one), so that is
-about **400-800 billed images**. To halve the cost, set `VARIANT_COUNT` in
-`server/index.js` to `1`.
+For Gemini Developer API, Nano Banana 2.1's 1K image output is currently
+$0.0336 per image, or $0.0672 for two variants, plus input and any text/thinking
+charges. For 200 successful shots, image output alone is $13.44; retries and
+regenerations cost more. Rates and availability change: check [Gemini API
+pricing](https://aistudio.google.com/docs/pricing) and, for Vertex deployments,
+[Vertex pricing](https://cloud.google.com/vertex-ai/generative-ai/pricing).
+To request one variant instead, set `VARIANT_COUNT` in `server/index.js` to `1`.
 
 ### Choosing the image model
 
 The model id lives in `server/gemini.js` (`DEFAULT_IMAGE_MODEL`) and can be
-overridden at runtime with the **`VERTEX_IMAGE_MODEL`** env var — no code
-change or image rebuild needed:
+overridden with `GEMINI_IMAGE_MODEL` for the Developer API or
+`VERTEX_IMAGE_MODEL` for Vertex AI. For Cloud Run:
 
 ```powershell
 # Cloud Run (takes effect on the next revision)
@@ -556,8 +486,8 @@ the style"_:
 | --- | --- |
 | **Nano Banana 2.1** (default) | Best balance — strong prompt adherence and character consistency, 1K/2K/4K output. |
 | **Nano Banana Pro** | Highest fidelity; worth trying if 2.1 still drifts on faces. Most expensive. |
-| **Nano Banana 2 Lite** | **Not recommended here.** Fastest/cheapest, but weaker character consistency and 1K-only — it trades away exactly the identity preservation this app depends on, for almost no saving at 1K. |
-| **gemini-2.5-flash-image** | The previous default; cheapest, but drifts off the subject's face noticeably more. |
+| **Nano Banana 2 Lite** | Lower input and thinking prices; 1K-only. Compare face fidelity on representative kiosk photos. |
+| **gemini-2.5-flash-image** | Legacy model; consult Google's deprecation schedule before using it. |
 
 > Verify the exact id in [Vertex AI Model Garden](https://console.cloud.google.com/vertex-ai/model-garden)
 > before switching — Google renames these fairly often, and a wrong id makes

@@ -284,7 +284,7 @@ function Invoke-Deploy {
   # min/max instances are pinned to 1 because the operator portal's WebSocket
   # subscribers are tracked in-process: a second instance would not see photos
   # saved against the first. --cpu-boost speeds up the (rare, since
-  # min-instances=1) cold start; --concurrency=200 matches cloudbuild.yaml so
+  # min-instances=1) cold start; --concurrency=200 matches deploy/gcp/cloudbuild.yaml so
   # a burst of kiosk requests is never queued behind Cloud Run itself — the
   # only throughput ceiling in practice is Vertex AI's own quota.
   # Only pass VERTEX_IMAGE_MODEL when explicitly overridden, so the app's
