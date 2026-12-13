@@ -23,6 +23,8 @@ const rateLimit = require('express-rate-limit');
 const { generateImage, isConfigured } = require('./gemini');
 const { validatePrompt, validateImage } = require('./guardrails');
 const storage = require('./storage');
+const credits = require('./credits');
+const saveReceipts = new Map();
 const { savePhoto, findPhoto, listPhotosForSession, setHidden, deletePhoto, UUID_PATTERN } = storage;
 const { attachRealtime, broadcastPhoto, broadcastPhotoUpdated, broadcastPhotoDeleted } = require('./realtime');
 const { configForSession, findPreset } = require('./kiosk-config');
@@ -233,6 +235,32 @@ app.post('/api/operator/verify', operatorLimiter, (req, res) => {
   res.json({ ok: true });
 });
 
+app.get('/api/credits', sessionCodeMiddleware, async (req, res) => {
+  try {
+    res.set('Cache-Control', 'no-store');
+    res.json({ remaining: await credits.get(resolveSession(req).sessionCode) });
+  } catch (err) {
+    console.error(`[${req.requestId}] credits:read-failed`, err.message);
+    res.status(503).json({ error: 'Could not check remaining generations. Please ask the operator.' });
+  }
+});
+
+app.post('/api/operator/credits', operatorLimiter, sessionCodeMiddleware, async (req, res) => {
+  const pin = req.body && typeof req.body.pin === 'string' ? req.body.pin.trim() : '';
+  if (!OPERATOR_PIN) return res.status(404).json({ error: 'Operator panel is disabled.' });
+  if (!pin || pin.length > 64 || !pinMatches(pin)) return res.status(401).json({ error: 'Incorrect PIN.' });
+  const remaining = req.body.remaining;
+  if (!Number.isSafeInteger(remaining) || remaining < 0 || remaining > 1000000) {
+    return res.status(400).json({ error: 'Enter a whole number between 0 and 1000000.' });
+  }
+  try {
+    res.json({ remaining: await credits.set(resolveSession(req).sessionCode, remaining) });
+  } catch (err) {
+    console.error(`[${req.requestId}] credits:write-failed`, err.message);
+    res.status(503).json({ error: 'Could not update remaining generations.' });
+  }
+});
+
 // Each attendee gets this many images to pick from. Every generation request
 // therefore costs VARIANT_COUNT model calls — see the README cost estimate.
 const VARIANT_COUNT = 2;
@@ -255,7 +283,7 @@ app.post('/api/generate', generateLimiter, sessionCodeMiddleware, async (req, re
   const opStart = Date.now();
   try {
     const { imageBase64, mimeType, prompt, presetId } = req.body || {};
-    const { assetIndex } = resolveSession(req);
+    const { assetIndex, sessionCode } = resolveSession(req);
     const promptChars = typeof prompt === 'string' ? prompt.length : 0;
     const imageBytesApprox = typeof imageBase64 === 'string' ? Math.floor((imageBase64.length * 3) / 4) : 0;
 
@@ -274,6 +302,15 @@ app.post('/api/generate', generateLimiter, sessionCodeMiddleware, async (req, re
       console.warn(`[${req.requestId}] generate:reject prompt validation failed: ${promptCheck.error}`);
       return res.status(400).json({ error: promptCheck.error });
     }
+
+    let remaining;
+    try {
+      remaining = await credits.reserve(sessionCode);
+    } catch (err) {
+      console.error(`[${req.requestId}] credits:reserve-failed`, err.message);
+      return res.status(503).json({ error: 'Could not reserve a generation. Please ask the operator.' });
+    }
+    if (remaining === null) return res.status(403).json({ error: 'No generations remaining. Please ask the operator.' });
 
     // Variants run in parallel so the attendee waits for the slowest one, not
     // the sum. One failed variant (e.g. a safety block on just that sample)
@@ -296,7 +333,11 @@ app.post('/api/generate', generateLimiter, sessionCodeMiddleware, async (req, re
       `[${req.requestId}] generate:success variants=${images.length}/${VARIANT_COUNT} imageBytesApprox=${resultBytesApprox} totalMs=${Date.now() - opStart}`
     );
 
-    res.json({ images });
+    const receipt = crypto.randomBytes(32).toString('hex');
+    const now = Date.now();
+    for (const [token, entry] of saveReceipts) if (entry.expires < now) saveReceipts.delete(token);
+    saveReceipts.set(receipt, { sessionCode, expires: now + 30 * 60 * 1000 });
+    res.json({ images, remaining, saveReceipt: receipt });
   } catch (err) {
     // Never log err.request/response bodies here — they may contain image data.
     console.error(`[${req.requestId}] generate:failed`, err.message);
@@ -323,8 +364,18 @@ const saveLimiter = rateLimit({
 
 app.post('/api/photos', saveLimiter, sessionCodeMiddleware, async (req, res) => {
   try {
-    const { imageBase64, mimeType } = req.body || {};
+    const { imageBase64, mimeType, saveReceipt } = req.body || {};
     const { sessionCode } = resolveSession(req);
+    const receipt = typeof saveReceipt === 'string' && saveReceipts.get(saveReceipt);
+    if (!(receipt && receipt.sessionCode === sessionCode && receipt.expires >= Date.now())) {
+      let remaining;
+      try {
+        remaining = await credits.get(sessionCode);
+      } catch (err) {
+        return res.status(503).json({ error: 'Could not check remaining generations. Please ask the operator.' });
+      }
+      if (remaining === 0) return res.status(403).json({ error: 'No generations remaining. Please ask the operator.' });
+    }
 
     const imageCheck = validateImage(mimeType, imageBase64);
     if (!imageCheck.ok) {
@@ -332,11 +383,19 @@ app.post('/api/photos', saveLimiter, sessionCodeMiddleware, async (req, res) => 
       return res.status(400).json({ error: imageCheck.error });
     }
 
-    const { id, createdAt } = await savePhoto({
-      imageBase64,
-      mimeType: mimeType.toLowerCase(),
-      sessionCode,
-    });
+    const claimedReceipt = receipt && receipt.sessionCode === sessionCode && receipt.expires >= Date.now()
+      && saveReceipts.delete(saveReceipt);
+    if (receipt && receipt.sessionCode === sessionCode && !claimedReceipt) {
+      return res.status(403).json({ error: 'This save authorization has expired or was already used.' });
+    }
+    let saved;
+    try {
+      saved = await savePhoto({ imageBase64, mimeType: mimeType.toLowerCase(), sessionCode });
+    } catch (err) {
+      if (claimedReceipt) saveReceipts.set(saveReceipt, receipt);
+      throw err;
+    }
+    const { id, createdAt } = saved;
     const host = req.get('host');
     const url = `${req.protocol}://${host}/${id}`;
     console.log(`[${req.requestId}] save:success id=${id}`);

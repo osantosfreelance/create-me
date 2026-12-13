@@ -105,6 +105,13 @@
   const btnErrorBack = document.getElementById('btn-error-back');
   const btnErrorStartOver = document.getElementById('btn-error-start-over');
 
+  const attractCreditError = document.getElementById('attract-credit-error');
+  const adminCredits = document.getElementById('admin-credits');
+  const adminCreditsMessage = document.getElementById('admin-credits-message');
+  const btnAdminCredits = document.getElementById('btn-admin-credits');
+  let operatorPin = '';
+  let saveReceipt = null;
+
   const stillThereModal = document.getElementById('still-there-modal');
   const stillThereSeconds = document.getElementById('still-there-seconds');
 
@@ -572,8 +579,30 @@
     startAttractLoop();
   }
 
-  function leaveAttract() {
-    if (!screens.attract.classList.contains('active')) return;
+  async function readCredits() {
+    const res = await fetch('/api/credits', { headers: { 'X-Session-Code': currentSessionCode || '' }, cache: 'no-store' });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Could not check remaining generations.');
+    return data.remaining;
+  }
+
+  async function requireCredits() {
+    const remaining = await readCredits();
+    if (remaining === 0) throw new Error('No generations remaining. Please ask the operator.');
+    return remaining;
+  }
+
+  async function leaveAttract() {
+    if (!screens.attract.classList.contains('active') || !pinModal.hidden || !adminModal.hidden) return;
+    try {
+      await requireCredits();
+      if (!screens.attract.classList.contains('active') || !pinModal.hidden || !adminModal.hidden) return;
+      attractCreditError.hidden = true;
+    } catch (err) {
+      attractCreditError.textContent = err.message || 'Could not check remaining generations.';
+      attractCreditError.hidden = false;
+      return;
+    }
     // First attendee tap: the gesture browsers require for audio and fullscreen.
     unlockAudio();
     if (window.kioskShell) window.kioskShell.enterFullscreen();
@@ -798,8 +827,19 @@
   const FLASH_TO_PROMPT_MS = 350;
   let countdownTimer = null;
 
-  function startCountdown() {
+  async function startCountdown() {
     if (countdownTimer || !screens.camera.classList.contains('active')) return;
+    try {
+      btnTakePhoto.disabled = true;
+      await requireCredits();
+      if (!screens.camera.classList.contains('active')) return;
+      cameraError.hidden = true;
+    } catch (err) {
+      cameraError.textContent = err.message || 'Could not check remaining generations.';
+      cameraError.hidden = false;
+      btnTakePhoto.disabled = false;
+      return;
+    }
     unlockAudio();
     btnTakePhoto.disabled = true;
     countdownOverlay.hidden = false;
@@ -902,8 +942,18 @@
 
     // Nothing to generate from: skip the paid AI call and keep the original photo.
     if (!prompt && !preset) {
-      promptError.hidden = true;
-      showResult([capturedImageDataUrl], { compare: false });
+      setGenerateBusy(true);
+      try {
+        await requireCredits();
+        promptError.hidden = true;
+        saveReceipt = null;
+        showResult([capturedImageDataUrl], { compare: false });
+      } catch (err) {
+        promptError.textContent = err.message || 'Could not check remaining generations.';
+        promptError.hidden = false;
+      } finally {
+        setGenerateBusy(false);
+      }
       return;
     }
 
@@ -950,6 +1000,7 @@
         .map((img) => `data:${img.mimeType};base64,${img.imageBase64}`);
       if (!images.length) throw new Error('The AI did not return an image. Please try again.');
 
+      saveReceipt = data.saveReceipt;
       showResult(images, { compare: true });
     } catch (err) {
       if (token !== generationToken) return;
@@ -1098,7 +1149,7 @@
   let photoFrameImagePromise = Promise.resolve(null);
 
   function sessionAssetUrl(name) {
-    return sessionAssetIndex ? `/${sessionAssetIndex}-${name}.png` : null;
+    return sessionAssetIndex ? (name === 'photo-frame' ? `/photo-frame-${sessionAssetIndex}.png` : `/${sessionAssetIndex}-${name}.png`) : null;
   }
 
   function applySessionAssets(assetIndex) {
@@ -1116,7 +1167,11 @@
         img.hidden = false;
       };
       img.onerror = () => {
-        img.hidden = true;
+        if (img.dataset.sessionAsset === 'photo-frame' && img.getAttribute('src') === url) {
+          img.src = `/${index}-photo-frame.png`;
+        } else {
+          img.hidden = true;
+        }
       };
       img.src = url;
     });
@@ -1124,7 +1179,7 @@
     const frameUrl = sessionAssetUrl('photo-frame');
     const watermarkUrl = sessionAssetUrl('watermark');
     photoFrameImagePromise = frameUrl
-      ? loadImage(frameUrl).catch((err) => {
+      ? loadImage(frameUrl).catch(() => loadImage(`/${index}-photo-frame.png`)).catch((err) => {
           console.warn('Photo frame could not be preloaded; exported images will skip it.', err);
           return null;
         })
@@ -1230,6 +1285,7 @@
   function clearAttendeeState() {
     generationToken += 1;
     capturedImageDataUrl = null;
+    saveReceipt = null;
     resultImageDataUrl = null;
     composedResultImageDataUrl = null;
     resultVariants = [];
@@ -1284,7 +1340,7 @@
           'Content-Type': 'application/json',
           'X-Session-Code': currentSessionCode || '',
         },
-        body: JSON.stringify({ imageBase64: base64, mimeType, sessionCode: currentSessionCode }),
+        body: JSON.stringify({ imageBase64: base64, mimeType, sessionCode: currentSessionCode, saveReceipt }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -1376,6 +1432,7 @@
     pinModal.hidden = true;
     adminModal.hidden = true;
     pinEntry = '';
+    operatorPin = '';
   }
 
   function pressPinKey(key) {
@@ -1398,7 +1455,9 @@
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok) {
+        const verifiedPin = pinEntry;
         closeOperatorDialogs();
+        operatorPin = verifiedPin;
         openAdminMenu();
         return;
       }
@@ -1434,10 +1493,43 @@
     btnAdminSound.textContent = `Sound: ${muted ? 'off' : 'on'}`;
   }
 
-  function openAdminMenu() {
+  async function openAdminMenu() {
     updateAdminMenu();
     adminModal.hidden = false;
+    adminCredits.value = '';
+    adminCreditsMessage.textContent = 'Loading remaining generations...';
+    try {
+      adminCredits.value = String(await readCredits());
+      adminCreditsMessage.textContent = '';
+    } catch (err) {
+      adminCreditsMessage.textContent = err.message || 'Could not check remaining generations.';
+    }
   }
+
+  btnAdminCredits.addEventListener('click', async () => {
+    const value = adminCredits.value;
+    if (!/^\d+$/.test(value) || Number(value) > 1000000) {
+      adminCreditsMessage.textContent = 'Enter a whole number between 0 and 1000000.';
+      return;
+    }
+    btnAdminCredits.disabled = true;
+    try {
+      const res = await fetch('/api/operator/credits', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Session-Code': currentSessionCode },
+        body: JSON.stringify({ pin: operatorPin, remaining: Number(value) }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Could not update remaining generations.');
+      adminCredits.value = String(data.remaining);
+      adminCreditsMessage.textContent = 'Remaining generations updated.';
+      attractCreditError.hidden = true;
+    } catch (err) {
+      adminCreditsMessage.textContent = err.message || 'Could not update remaining generations.';
+    } finally {
+      btnAdminCredits.disabled = false;
+    }
+  });
 
   btnAdminChangeSession.addEventListener('click', () => {
     clearAttendeeState();

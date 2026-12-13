@@ -91,11 +91,14 @@ touch laptop:
   attract screen requests fullscreen where the browser allows it.
 - **Operator menu.** Tap the **top-left corner 5 times within 3 seconds** to
   open a PIN pad. The correct PIN opens a menu with **Change session**,
-  **Enter/Exit fullscreen**, **Sound on/off** and **Reload kiosk**. The PIN
+   **Remaining generations**, **Enter/Exit fullscreen**, **Sound on/off** and
+   **Reload kiosk**. The PIN
   comes from the `OPERATOR_PIN` environment variable (digits, up to 12) and is
   checked server-side, with rate limiting. **If `OPERATOR_PIN` is not set, the
   menu is disabled.** To change sessions you then have to clear the site data
-  in the browser.
+   in the browser. The limit is saved per session and starts at zero. Each
+   AI generation request reserves one count for both variants; at zero,
+   the kiosk blocks new photos until an operator increases the count.
 - **iPad / iPhone.** Safari does not allow web pages to go fullscreen. Use
   **Guided Access** (Settings → Accessibility → Guided Access) to lock the
   device to the browser.
@@ -197,16 +200,15 @@ index that selects its branding assets:
 
 | Session code | Assets                                               |
 | ------------ | ---------------------------------------------------- |
-| `demo`       | `public/1-photo-frame.png`, `public/1-watermark.png` |
+| `demo`       | `public/photo-frame-1.png`, `public/1-watermark.png` |
 
 `demo` is only a development default (the server logs a warning when
 `SESSION_CODES` is unset) — **always set your own codes for a real event**.
 
-After a code is accepted, the browser loads `/<index>-photo-frame.png` and
-`/<index>-watermark.png`. **If a file doesn't exist, it is simply skipped** — on
-screen and in downloaded images. Drop the artwork into `public/` with the
-matching filename to enable it; no code change is needed. The repo ships
-without frames, so sessions run unbranded until you add your own.
+After a code is accepted, the browser loads `/photo-frame-<index>.png` (or
+`/<index>-photo-frame.png` for older assets) and `/<index>-watermark.png`.
+Missing assets are skipped. Drop artwork into `public/` with the matching
+filename to enable it.
 
 If your frame's transparent window doesn't match the default photo placement,
 tune it per session with `photoZoom` in `config/kiosk.json`. `scale` is the

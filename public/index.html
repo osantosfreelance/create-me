@@ -74,6 +74,7 @@
         <span id="attract-caption" class="attract-caption" hidden></span>
       </div>
       <button id="btn-attract-start" class="btn btn-primary btn-xl attract-cta">Tap to start</button>
+      <p id="attract-credit-error" class="error-text" role="status" hidden></p>
       <p class="attract-steps">Take a selfie &middot; pick a style &middot; scan to keep it</p>
     </section>
 
@@ -234,6 +235,10 @@
   <div id="admin-modal" class="modal-overlay modal-overlay--operator" hidden>
     <div class="modal-box">
       <h2>Operator menu</h2>
+      <label for="admin-credits">Remaining generations</label>
+      <input id="admin-credits" type="number" min="0" max="1000000" step="1" inputmode="numeric" />
+      <button id="btn-admin-credits" class="btn btn-secondary">Set remaining generations</button>
+      <p id="admin-credits-message" role="status" class="hint-text"></p>
       <div class="admin-actions">
         <button id="btn-admin-change-session" class="btn btn-secondary">Change session</button>
         <button id="btn-admin-fullscreen" class="btn btn-secondary">Enter fullscreen</button>

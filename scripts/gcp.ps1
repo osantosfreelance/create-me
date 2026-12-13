@@ -289,7 +289,7 @@ function Invoke-Deploy {
   # only throughput ceiling in practice is Vertex AI's own quota.
   # Only pass VERTEX_IMAGE_MODEL when explicitly overridden, so the app's
   # built-in default model stays the single source of truth otherwise.
-  $envVars = "FORCE_HTTP=true,DATA_DIR=/data,SESSION_CODES=$SessionCodes,VERTEX_PROJECT_ID=$ProjectId,VERTEX_LOCATION=$VertexLocation"
+  $envVars = "FORCE_HTTP=true,DATA_DIR=/data,CREDITS_BUCKET=$BucketName,SESSION_CODES=$SessionCodes,VERTEX_PROJECT_ID=$ProjectId,VERTEX_LOCATION=$VertexLocation"
   if ($VertexImageModel) { $envVars += ",VERTEX_IMAGE_MODEL=$VertexImageModel" }
 
   Invoke-Gcloud -GcloudArgs @(

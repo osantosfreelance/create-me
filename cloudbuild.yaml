@@ -53,7 +53,7 @@ steps:
       - --concurrency=200
       - --add-volume=name=photo-data,type=cloud-storage,bucket=${_PHOTO_BUCKET},mount-options=uid=1001;gid=1001
       - --add-volume-mount=volume=photo-data,mount-path=/data
-      - --set-env-vars=FORCE_HTTP=true,DATA_DIR=/data,SESSION_CODES=${_SESSION_CODES},VERTEX_PROJECT_ID=$PROJECT_ID,VERTEX_LOCATION=${_VERTEX_LOCATION},VERTEX_IMAGE_MODEL=${_VERTEX_IMAGE_MODEL}
+      - --set-env-vars=FORCE_HTTP=true,DATA_DIR=/data,CREDITS_BUCKET=${_PHOTO_BUCKET},SESSION_CODES=${_SESSION_CODES},VERTEX_PROJECT_ID=$PROJECT_ID,VERTEX_LOCATION=${_VERTEX_LOCATION},VERTEX_IMAGE_MODEL=${_VERTEX_IMAGE_MODEL}
       - --quiet
 
 images:
