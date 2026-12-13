@@ -186,6 +186,7 @@ sudo sh -c 'if [ -e /opt/create-me/shared-mode ] || [ -L /opt/create-me/shared-m
     $remoteTemp = "/tmp/create-me-$deploymentId"
     $stagedSecret = "$RemoteRoot/secrets/.gemini-api-key.$deploymentId.new"
     $remoteTempCreated = $false
+    $secretReserved = $false
     try {
       $archive = Join-Path $tmp "app.tar.gz"
       & git -C $repoRoot archive --format=tar.gz -o $archive HEAD
@@ -206,7 +207,10 @@ sudo sh -c 'if [ -e /opt/create-me/shared-mode ] || [ -L /opt/create-me/shared-m
       Copy-ToRemote $archive "$remoteTemp/app.tar.gz"
       Copy-ToRemote $envFile "$remoteTemp/app.env"
 
-      $secretCommand = 'sudo sh -c ''set -eu; umask 077; install -d -m 711 -o root -g root /opt/create-me/secrets; t=KEY_STAGE; (set -C; : > "$t"); trap "rm -f $t" EXIT; trap "exit 1" HUP INT TERM; head -c KEY_LENGTH > "$t"; test "$(wc -c < "$t")" -eq KEY_LENGTH; chown 1001:1001 "$t"; chmod 400 "$t"; trap - EXIT HUP INT TERM'''.Replace('KEY_STAGE', $stagedSecret).Replace('KEY_LENGTH', [string]$geminiKey.Length)
+      $secretPrepare = 'sudo sh -c ''set -eu; umask 077; install -d -m 711 -o root -g root /opt/create-me/secrets; (set -C; : > "KEY_STAGE")'''.Replace('KEY_STAGE', $stagedSecret)
+      Invoke-Remote $secretPrepare
+      $secretReserved = $true
+      $secretCommand = 'sudo sh -c ''set -eu; t=KEY_STAGE; test -f "$t"; test ! -L "$t"; trap "rm -f $t" EXIT; trap "exit 1" HUP INT TERM; head -c KEY_LENGTH > "$t"; test "$(wc -c < "$t")" -eq KEY_LENGTH; chown 1001:1001 "$t"; chmod 400 "$t"; trap - EXIT HUP INT TERM'''.Replace('KEY_STAGE', $stagedSecret).Replace('KEY_LENGTH', [string]$geminiKey.Length)
       $geminiKey | & ssh @sshOpts $Target $secretCommand
       if ($LASTEXITCODE -ne 0) { throw "Gemini key upload failed." }
 
@@ -220,6 +224,7 @@ id=DEPLOYMENT_ID
 remote_temp=REMOTE_TEMP
 shared=SHARED_FLAG
 marker="$root/shared-mode"
+marker_anchor="$root/.shared-mode.$id.new"
 app_stage="$root/.app.$id.new"
 app_backup="$root/.app.$id.previous"
 env_stage="$root/.app.env.$id.new"
@@ -249,7 +254,7 @@ if [ -e "$marker" ] || [ -L "$marker" ]; then
   fi
   marker_was_present=1
 fi
-for path in "$app_stage" "$app_backup" "$env_stage" "$env_backup" "$key_anchor" "$key_backup" "$override"; do
+for path in "$marker_anchor" "$app_stage" "$app_backup" "$env_stage" "$env_backup" "$key_anchor" "$key_backup" "$override"; do
   if [ -e "$path" ] || [ -L "$path" ]; then
     echo 'Deployment transaction paths already exist; refusing to overwrite them.' >&2
     exit 1
@@ -266,10 +271,13 @@ app_saved=0
 env_saved=0
 app_installed=0
 env_installed=0
+app_install_started=0
+env_install_started=0
 old_key_saved=0
 anchor_created=0
 key_rotation_started=0
-marker_created=0
+marker_anchor_created=0
+marker_creation_started=0
 app_touched=0
 caddy_touched=0
 app_tagged=0
@@ -280,6 +288,7 @@ override_created=0
 committed=0
 key_restored=1
 config_restored=1
+mode_restored=1
 previous_app_running=
 previous_caddy_running=
 
@@ -360,6 +369,12 @@ finish() {
   local status=$?
   trap - EXIT HUP INT TERM
   set +e
+  if [ -e "$app_backup" ] || [ -L "$app_backup" ]; then app_saved=1; fi
+  if [ -e "$env_backup" ] || [ -L "$env_backup" ]; then env_saved=1; fi
+  if [ -e "$key_backup" ] || [ -L "$key_backup" ]; then old_key_saved=1; fi
+  if [ -e "$key_anchor" ] || [ -L "$key_anchor" ]; then anchor_created=1; fi
+  if [ "$app_install_started" -eq 1 ] && [ ! -e "$app_stage" ] && [ ! -L "$app_stage" ] && { [ -e "$root/app" ] || [ -L "$root/app" ]; }; then app_installed=1; fi
+  if [ "$env_install_started" -eq 1 ] && [ ! -e "$env_stage" ] && [ ! -L "$env_stage" ] && { [ -e "$root/app.env" ] || [ -L "$root/app.env" ]; }; then env_installed=1; fi
   if [ "$committed" -eq 0 ]; then
     if [ "$key_rotation_started" -eq 1 ]; then
       if [ "$old_key_saved" -eq 1 ]; then
@@ -398,9 +413,22 @@ finish() {
     elif [ "$old_key_saved" -eq 1 ]; then
       if ! rm -f -- "$key_backup"; then echo 'Could not remove the extra previous-key link.' >&2; fi
     fi
-    if [ "$marker_created" -eq 1 ] && ! rm -f -- "$marker"; then
-      echo 'Could not restore the previous deployment mode.' >&2
+    if [ "$marker_creation_started" -eq 1 ]; then
+      if [ -e "$marker" ] && [ "$marker" -ef "$marker_anchor" ]; then
+        if ! rm -f -- "$marker"; then
+          echo 'Could not restore the previous deployment mode.' >&2
+          config_restored=0
+          mode_restored=0
+        fi
+      elif [ -e "$marker" ] || [ -L "$marker" ]; then
+        echo 'The shared-mode marker changed during deployment and was left untouched.' >&2
+        config_restored=0
+        mode_restored=0
+      fi
+    elif [ "$shared" -eq 0 ] && { [ -e "$marker" ] || [ -L "$marker" ]; }; then
+      echo 'The shared-mode marker appeared during deployment and was left untouched.' >&2
       config_restored=0
+      mode_restored=0
     fi
     if [ "$env_installed" -eq 1 ] && ! mv -T -- "$root/app.env" "$env_stage"; then
       echo 'Could not move the failed deployment configuration aside.' >&2
@@ -423,7 +451,13 @@ finish() {
       fi
     fi
     if [ "$app_touched" -eq 1 ]; then recover_service app "$previous_app_running" "$app_tagged" || true; fi
-    if [ "$caddy_touched" -eq 1 ]; then recover_service caddy "$previous_caddy_running" "$caddy_tagged" || true; fi
+    if [ "$caddy_touched" -eq 1 ]; then
+      if [ "$mode_restored" -eq 1 ]; then
+        recover_service caddy "$previous_caddy_running" "$caddy_tagged" || true
+      else
+        echo 'Leaving the proxy untouched because the deployment mode changed.' >&2
+      fi
+    fi
     if [ "$status" -eq 0 ]; then status=1; fi
   else
     if [ "$old_key_saved" -eq 1 ] && ! rm -f -- "$key_backup"; then
@@ -438,6 +472,10 @@ finish() {
       echo 'Could not remove the previous deployment configuration.' >&2
       status=1
     fi
+  fi
+  if [ "$marker_anchor_created" -eq 1 ] && ! rm -f -- "$marker_anchor"; then
+    echo 'Could not remove the temporary shared-mode marker.' >&2
+    status=1
   fi
   if [ "$anchor_created" -eq 1 ] && ! rm -f -- "$key_anchor"; then
     echo 'Could not remove the temporary Gemini key link.' >&2
@@ -465,6 +503,9 @@ finish() {
   if [ "$caddy_tagged" -eq 1 ] && [ "$caddy_tag_kept" -eq 0 ]; then
     docker image rm "$caddy_image" >/dev/null 2>&1 || echo 'Could not remove the temporary Caddy image tag.' >&2
   fi
+  if [ "$committed" -eq 1 ] && [ "$status" -ne 0 ]; then
+    echo 'Deployment was applied; a later failure did not roll back the key rotation.' >&2
+  fi
   exit "$status"
 }
 trap finish EXIT
@@ -485,21 +526,23 @@ for item in $previous_caddy_running; do
   break
 done
 
-mkdir "$app_stage"
 app_staged=1
+mkdir "$app_stage"
 tar -xzf "$remote_temp/app.tar.gz" -C "$app_stage"
-install -m 600 -o root -g root "$remote_temp/app.env" "$env_stage"
 env_staged=1
+install -m 600 -o root -g root "$remote_temp/app.env" "$env_stage"
 if [ -e "$root/app" ] || [ -L "$root/app" ]; then
   mv -T -- "$root/app" "$app_backup"
   app_saved=1
 fi
+app_install_started=1
 mv -T -- "$app_stage" "$root/app"
 app_installed=1
 if [ -e "$root/app.env" ] || [ -L "$root/app.env" ]; then
   mv -T -- "$root/app.env" "$env_backup"
   env_saved=1
 fi
+env_install_started=1
 mv -T -- "$env_stage" "$root/app.env"
 env_installed=1
 
@@ -509,6 +552,10 @@ if [ "$shared" -eq 1 ]; then
   docker network inspect create-me-shared >/dev/null 2>&1 || docker network create create-me-shared >/dev/null 2>&1 || docker network inspect create-me-shared >/dev/null
 fi
 docker compose "${compose_args[@]}" build app
+if [ "$shared" -eq 0 ] && { [ -e "$marker" ] || [ -L "$marker" ]; }; then
+  echo 'Existing shared deployment requires -Shared; refusing to switch to standalone.' >&2
+  exit 1
+fi
 mkdir -p "$root/data"
 chown -R 1001:1001 "$root/data"
 ln -- "$key_stage" "$key_anchor"
@@ -529,10 +576,16 @@ caddy_touched=1
 if [ "$shared" -eq 1 ]; then
   docker compose --env-file "$root/app.env" -f "$root/app/deploy/lightsail/docker-compose.yml" stop caddy
   if [ "$marker_was_present" -eq 0 ]; then
-    (set -C; : > "$marker")
-    marker_created=1
+    marker_anchor_created=1
+    (set -C; : > "$marker_anchor")
+    marker_creation_started=1
+    ln -- "$marker_anchor" "$marker"
   fi
 else
+  if [ -e "$marker" ] || [ -L "$marker" ]; then
+    echo 'Existing shared deployment requires -Shared; refusing to switch to standalone.' >&2
+    exit 1
+  fi
   docker compose "${compose_args[@]}" up -d --no-build --no-deps --force-recreate caddy
 fi
 docker compose "${compose_args[@]}" ps
@@ -547,7 +600,10 @@ CREATE_ME_DEPLOY
       Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
       if ($remoteTempCreated) {
         try {
-          Invoke-Remote "rm -rf -- $remoteTemp; sudo rm -f -- $stagedSecret"
+          $cleanupScript = "status=0; rm -rf -- $remoteTemp || status=1"
+          if ($secretReserved) { $cleanupScript += "; sudo rm -f -- $stagedSecret || status=1" }
+          $cleanupScript += '; exit $status'
+          Invoke-Remote $cleanupScript
         } catch {
           Write-Warning "Could not remove remote deployment temporary files."
         }
