@@ -91,9 +91,8 @@ touch laptop:
   attract screen requests fullscreen where the browser allows it.
 - **Operator menu.** Tap the **top-left corner 5 times within 3 seconds** to
   open a PIN pad. The correct PIN opens a menu with **Change session**,
-   **Remaining generations**, **Enter/Exit fullscreen**, **Sound on/off** and
-   **Reload kiosk**. The PIN
-  comes from the `OPERATOR_PIN` environment variable (digits, up to 12) and is
+   **Remaining generations**, **Enter/Exit fullscreen**, and **Sound on/off**.
+   The PIN comes from the `OPERATOR_PIN` environment variable (digits, up to 12) and is
   checked server-side, with rate limiting. **If `OPERATOR_PIN` is not set, the
   menu is disabled.** To change sessions you then have to clear the site data
    in the browser. The limit is saved per session and starts at zero. Each

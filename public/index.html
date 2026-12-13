@@ -235,15 +235,16 @@
   <div id="admin-modal" class="modal-overlay modal-overlay--operator" hidden>
     <div class="modal-box">
       <h2>Operator menu</h2>
-      <label for="admin-credits">Remaining generations</label>
-      <input id="admin-credits" type="number" min="0" max="1000000" step="1" inputmode="numeric" />
-      <button id="btn-admin-credits" class="btn btn-secondary">Set remaining generations</button>
-      <p id="admin-credits-message" role="status" class="hint-text"></p>
+      <div class="admin-quota">
+        <label for="admin-credits">Remaining generations</label>
+        <input id="admin-credits" type="number" min="0" max="1000000" step="1" inputmode="numeric" />
+        <button id="btn-admin-credits" class="btn btn-secondary">Set remaining generations</button>
+        <p id="admin-credits-message" role="status" class="admin-quota-message"></p>
+      </div>
       <div class="admin-actions">
         <button id="btn-admin-change-session" class="btn btn-secondary">Change session</button>
         <button id="btn-admin-fullscreen" class="btn btn-secondary">Enter fullscreen</button>
         <button id="btn-admin-sound" class="btn btn-secondary">Sound: on</button>
-        <button id="btn-admin-reload" class="btn btn-secondary">Reload kiosk</button>
         <button id="btn-admin-close" class="btn btn-primary">Close</button>
       </div>
     </div>

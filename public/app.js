@@ -125,7 +125,6 @@
   const btnAdminChangeSession = document.getElementById('btn-admin-change-session');
   const btnAdminFullscreen = document.getElementById('btn-admin-fullscreen');
   const btnAdminSound = document.getElementById('btn-admin-sound');
-  const btnAdminReload = document.getElementById('btn-admin-reload');
   const btnAdminClose = document.getElementById('btn-admin-close');
 
   let mediaStream = null;
@@ -1550,7 +1549,6 @@
     }
     updateAdminMenu();
   });
-  btnAdminReload.addEventListener('click', () => window.location.reload());
   btnAdminClose.addEventListener('click', closeOperatorDialogs);
 
   btnTakePhoto.addEventListener('click', startCountdown);

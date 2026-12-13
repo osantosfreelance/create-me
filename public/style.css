@@ -792,6 +792,29 @@ html.cursor-hidden * { cursor: none !important; }
   color: var(--white);
 }
 
+.admin-quota {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+.admin-quota label { margin: 0; }
+.admin-quota input {
+  width: 100%;
+  min-width: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--muted);
+  border-radius: 8px;
+  color: inherit;
+  font: inherit;
+}
+.admin-quota-message {
+  min-height: 1.25em;
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}
+
 .admin-actions {
   display: flex;
   flex-direction: column;
