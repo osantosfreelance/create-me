@@ -145,6 +145,9 @@
   let resultImageDataUrl = null;
   let composedResultImage = null;
   let resultVariants = [];
+  // Save state is scoped to each variant of the current result and attendee.
+  let savedVariantUrls = [];
+  let savedVariantErrors = [];
   let selectedVariantIndex = 0;
   let selectedPresetId = null;
   let generationInFlight = false;
@@ -1028,6 +1031,9 @@
 
   function showResult(images, { compare }) {
     resultVariants = images;
+    savedVariantUrls = [];
+    savedVariantErrors = [];
+    btnSave.disabled = false;
     compareEnabled = compare;
     renderVariantPicker();
 
@@ -1069,6 +1075,8 @@
     resultImageDataUrl = resultVariants[i];
     composedResultImage = null;
     resultPhoto.src = resultImageDataUrl;
+    saveError.textContent = savedVariantErrors[i] || '';
+    saveError.hidden = !savedVariantErrors[i];
     variantPicker.querySelectorAll('.variant-option').forEach((option, j) => {
       option.classList.toggle('is-selected', j === i);
       option.setAttribute('aria-checked', j === i ? 'true' : 'false');
@@ -1143,7 +1151,7 @@
     return new Promise((resolve, reject) => {
       const img = new Image();
       img.onload = () => resolve(img);
-      img.onerror = () => reject(new Error(`Failed to load image: ${src}`));
+      img.onerror = () => reject(new Error('Failed to load image.'));
       img.src = src;
     });
   }
@@ -1301,7 +1309,10 @@
     resultImageDataUrl = null;
     composedResultImage = null;
     resultVariants = [];
+    savedVariantUrls = [];
+    savedVariantErrors = [];
     selectedVariantIndex = 0;
+    btnSave.disabled = false;
     setGenerateBusy(false);
     cancelCountdown();
     cancelAnimationFrame(revealFrame);
@@ -1318,8 +1329,11 @@
     }
     selectPreset(null);
     hideSaveModal();
+    saveLink.textContent = '';
+    saveQr.innerHTML = '';
     hideStillThere();
     closeOperatorDialogs();
+    saveError.textContent = '';
     saveError.hidden = true;
   }
 
@@ -1340,40 +1354,69 @@
   }
 
   async function saveResult() {
-    if (!resultImageDataUrl || !currentSessionCode) return;
-    btnSave.disabled = true;
+    if (!resultImageDataUrl || !currentSessionCode || btnSave.disabled) return;
     saveError.hidden = true;
+    saveError.textContent = '';
+
+    const variantIndex = selectedVariantIndex;
+    const savedUrls = savedVariantUrls;
+    savedVariantErrors[variantIndex] = '';
+    // Capture the selection before composing or sending: the attendee can
+    // switch variants, generate a new result, or leave while a save is pending.
+    const imageDataUrl = resultImageDataUrl;
+    const sessionCode = currentSessionCode;
+    const receipt = saveReceipt;
+    const isCurrentResult = () => savedVariantUrls === savedUrls && currentSessionCode === sessionCode;
+    const isSelectedResult = () => isCurrentResult() && selectedVariantIndex === variantIndex
+      && screens.result.classList.contains('active');
+    btnSave.disabled = true;
     try {
-      const composed = (await getComposedResultImage()) || resultImageDataUrl;
+      if (savedUrls[variantIndex]) {
+        showSaveModal(savedUrls[variantIndex]);
+        return;
+      }
+      const composed = (await getComposedResultImage()) || imageDataUrl;
+      if (!isCurrentResult()) return;
       const { mimeType, base64 } = dataUrlToParts(composed);
       const res = await fetch('/api/photos', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'X-Session-Code': currentSessionCode || '',
+          'X-Session-Code': sessionCode,
         },
-        body: JSON.stringify({ imageBase64: base64, mimeType, sessionCode: currentSessionCode, saveReceipt }),
+        body: JSON.stringify({ imageBase64: base64, mimeType, sessionCode, saveReceipt: receipt }),
       });
       const data = await res.json();
-      if (!res.ok) {
+      if (!isCurrentResult()) return;
+      if (!res.ok || typeof data.url !== 'string' || !data.url) {
         throw new Error(data.error || 'Could not save photo.');
       }
-      showSaveModal(data.url);
+      savedUrls[variantIndex] = data.url;
+      if (isSelectedResult()) showSaveModal(data.url);
     } catch (err) {
-      saveError.textContent = err.message || 'Could not save photo. Please try again.';
-      saveError.hidden = false;
+      if (isCurrentResult()) {
+        const message = err.message || 'Could not save photo. Please try again.';
+        savedVariantErrors[variantIndex] = message;
+        if (isSelectedResult()) {
+          saveError.textContent = message;
+          saveError.hidden = false;
+        }
+      }
     } finally {
-      btnSave.disabled = false;
+      if (isCurrentResult()) btnSave.disabled = false;
     }
   }
 
   function showSaveModal(url) {
     saveQr.innerHTML = '';
-    if (window.qrcode) {
+    try {
+      if (!window.qrcode) throw new Error('QR code generator is unavailable.');
       const qr = window.qrcode(0, 'M');
       qr.addData(url);
       qr.make();
       saveQr.innerHTML = qr.createSvgTag({ cellSize: 6, margin: 4 });
+    } catch {
+      saveQr.textContent = 'QR code unavailable. Use the link below.';
     }
     saveLink.textContent = url;
     saveModal.hidden = false;

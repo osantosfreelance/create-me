@@ -6,6 +6,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const net = require('node:net');
+const vm = require('node:vm');
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
 
@@ -74,11 +75,10 @@ async function freePort() {
   return port;
 }
 
-test('API enforces credits and allows the last generated result to be saved', async (t) => {
+async function startCreditsApi(t, script) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'credits-api-'));
   const port = await freePort();
-  const script = `const p = require.resolve('./server/gemini'); require.cache[p] = { id:p, filename:p, loaded:true, exports:{ generateImage:async () => { console.log('MOCKCALL'); return { imageBase64:'YWJj', mimeType:'image/png' }; }, isConfigured:async () => true } }; require('./server/index');`;
-  const child = spawn(process.execPath, ['-e', script], { cwd: root, env: { ...process.env, PORT: String(port), DATA_DIR: dir, CREDITS_BUCKET: '', OPERATOR_PIN: '2026', SESSION_CODES: 'demo:1,other:2' }, stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn(process.execPath, ['-e', script], { cwd: root, env: { ...process.env, PORT: String(port), DATA_DIR: dir, CREDITS_BUCKET: '', OPERATOR_PIN: '2026', SESSION_CODES: 'demo:1,other:2' }, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
   let output = '';
   child.stdout.on('data', (chunk) => { output += chunk; });
   child.stderr.on('data', (chunk) => { output += chunk; });
@@ -96,6 +96,12 @@ test('API enforces credits and allows the last generated result to be saved', as
     const response = await fetch(`${base}${endpoint}`, { method: body ? 'POST' : 'GET', headers: { 'Content-Type': 'application/json', 'X-Session-Code': session }, ...(body ? { body: JSON.stringify(body) } : {}) });
     return { status: response.status, body: await response.json() };
   }
+  return { dir, child, call, getOutput: () => output };
+}
+
+test('API enforces credits and allows the last generated result to be saved', async (t) => {
+  const script = `const p = require.resolve('./server/gemini'); require.cache[p] = { id:p, filename:p, loaded:true, exports:{ generateImage:async ({ prompt, requestId }) => { console.log('MOCKCALL'); if (prompt.includes('partial success') && requestId.endsWith('#2')) throw new Error('mock failure'); return { imageBase64:requestId.endsWith('#1') ? 'YWJj' : 'ZGVm', mimeType:'image/png' }; }, isConfigured:async () => true } }; require('./server/index');`;
+  const { dir, call, getOutput } = await startCreditsApi(t, script);
   const framing = '/api/operator/framing';
   const defaultZoom = (await call('/api/kiosk-config')).body.photoZoom;
   const photoZoom = { scale: 1.1, marginTop: -0.08 };
@@ -124,10 +130,102 @@ test('API enforces credits and allows the last generated result to be saved', as
   assert.equal(requests.filter((result) => result.status === 403).length, 1);
   assert.equal(success.body.images.length, 2);
   assert.equal(success.body.remaining, 0);
-  assert.equal((output.match(/MOCKCALL/g) || []).length, 2);
+  assert.equal((getOutput().match(/MOCKCALL/g) || []).length, 2);
   assert.equal((await call('/api/photos', { ...image, saveReceipt: success.body.saveReceipt }, 'other')).status, 403);
-  assert.equal((await call('/api/photos', { ...image, saveReceipt: success.body.saveReceipt })).status, 200);
-  assert.equal((await call('/api/photos', image)).status, 403);
+  const firstSave = await call('/api/photos', { ...success.body.images[0], saveReceipt: success.body.saveReceipt });
+  const secondSave = await call('/api/photos', { ...success.body.images[1], saveReceipt: success.body.saveReceipt });
+  assert.equal(firstSave.status, 200);
+  assert.equal(secondSave.status, 200);
+  assert.notEqual(firstSave.body.id, secondSave.body.id);
+  for (const [saved, variant] of [[firstSave, success.body.images[0]], [secondSave, success.body.images[1]]]) {
+    const response = await fetch(`${saved.body.url}/image`);
+    assert.equal(response.status, 200);
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), Buffer.from(variant.imageBase64, 'base64'));
+  }
+  assert.equal((await call('/api/photos', { ...image, saveReceipt: success.body.saveReceipt })).status, 403);
+  assert.equal(getOutput().includes(success.body.saveReceipt), false);
+  for (const variant of success.body.images) assert.equal(getOutput().includes(variant.imageBase64), false);
+
+  assert.equal((await call('/api/operator/credits', { pin: '2026', remaining: 1 })).status, 200);
+  const concurrentGeneration = await call('/api/generate', { ...image, prompt: 'blue sky' });
+  assert.equal(concurrentGeneration.status, 200);
+  const saves = await Promise.all(Array.from({ length: 3 }, () => call('/api/photos', { ...image, saveReceipt: concurrentGeneration.body.saveReceipt })));
+  assert.deepEqual(saves.map((result) => result.status).sort(), [200, 200, 403]);
+
+  assert.equal((await call('/api/operator/credits', { pin: '2026', remaining: 1 })).status, 200);
+  const partialGeneration = await call('/api/generate', { ...image, prompt: 'partial success' });
+  assert.equal(partialGeneration.status, 200);
+  assert.equal(partialGeneration.body.images.length, 1);
+  assert.equal(partialGeneration.body.remaining, 0);
+  assert.equal((await call('/api/photos', { ...image, saveReceipt: partialGeneration.body.saveReceipt })).status, 200);
+  assert.equal((await call('/api/photos', { ...image, saveReceipt: partialGeneration.body.saveReceipt })).status, 403);
+});
+
+test('save receipts reserve in flight, restore failures and enforce expiry', { timeout: 10000 }, async (t) => {
+  const script = `
+    const originalNow = Date.now;
+    let clockOffset = 0;
+    let releaseFailure;
+    Date.now = () => originalNow() + clockOffset;
+    const storage = require('./server/storage');
+    const savePhoto = storage.savePhoto;
+    storage.savePhoto = async (data) => {
+      if (data.imageBase64 === 'ZmFpbA==') {
+        process.send({ type: 'storage-pending' });
+        await new Promise((resolve) => { releaseFailure = resolve; });
+        throw new Error('injected storage failure');
+      }
+      return savePhoto(data);
+    };
+    process.on('message', (message) => {
+      if (message.type === 'release-failure') releaseFailure();
+      if (message.type === 'clock') {
+        clockOffset = message.offset;
+        process.send({ type: 'clock-set' });
+      }
+    });
+    const p = require.resolve('./server/gemini');
+    require.cache[p] = { id:p, filename:p, loaded:true, exports:{ generateImage:async () => ({ imageBase64:'YWJj', mimeType:'image/png' }), isConfigured:async () => true } };
+    require('./server/index');
+  `;
+  const { child, call } = await startCreditsApi(t, script);
+  async function setClock(offset) {
+    const reply = once(child, 'message');
+    child.send({ type: 'clock', offset });
+    assert.deepEqual((await reply)[0], { type: 'clock-set' });
+  }
+  const image = { imageBase64: 'YWJj', mimeType: 'image/png' };
+  assert.equal((await call('/api/operator/credits', { pin: '2026', remaining: 1 })).status, 200);
+  const generation = await call('/api/generate', { ...image, prompt: 'blue sky' });
+  assert.equal(generation.status, 200);
+  assert.equal(generation.body.remaining, 0);
+  const saveReceipt = generation.body.saveReceipt;
+  assert.equal((await call('/api/photos', { ...image, imageBase64: '!', saveReceipt })).status, 400);
+
+  const started = once(child, 'message');
+  const failedSave = call('/api/photos', { ...image, imageBase64: 'ZmFpbA==', saveReceipt });
+  assert.deepEqual((await started)[0], { type: 'storage-pending' });
+  assert.equal((await call('/api/photos', { ...image, saveReceipt })).status, 200);
+  assert.equal((await call('/api/photos', { ...image, saveReceipt })).status, 403);
+  child.send({ type: 'release-failure' });
+  assert.equal((await failedSave).status, 500);
+  assert.equal((await call('/api/photos', { ...image, saveReceipt })).status, 200);
+  assert.equal((await call('/api/photos', { ...image, saveReceipt })).status, 403);
+
+  assert.equal((await call('/api/operator/credits', { pin: '2026', remaining: 1 })).status, 200);
+  assert.equal((await call('/api/photos', { ...image, saveReceipt })).status, 200);
+  assert.equal((await call('/api/credits')).body.remaining, 1);
+  const nextGeneration = await call('/api/generate', { ...image, prompt: 'blue sky' });
+  assert.equal(nextGeneration.status, 200);
+  assert.equal(nextGeneration.body.remaining, 0);
+  await setClock(29 * 60 * 1000 + 50000);
+  assert.equal((await call('/api/photos', { ...image, saveReceipt: nextGeneration.body.saveReceipt })).status, 200);
+  await setClock(30 * 60 * 1000 + 10000);
+  assert.equal((await call('/api/photos', { ...image, saveReceipt: nextGeneration.body.saveReceipt })).status, 403);
+  assert.equal((await call('/api/operator/credits', { pin: '2026', remaining: 1 })).status, 200);
+  assert.equal((await call('/api/photos', { ...image, saveReceipt: nextGeneration.body.saveReceipt })).status, 403);
+  assert.equal((await call('/api/photos', image)).status, 200);
+  assert.equal((await call('/api/credits')).body.remaining, 1);
 });
 
 test('framing covers the measured demo alpha bounds even at extreme requested offsets', () => {
@@ -153,6 +251,259 @@ test('unframed photos cover the whole stage and supported zoom and offset still 
   assert.deepEqual(placement(defaults), { scale: 1, left: 0, top: 0 });
   const zoom = { scale: 1.125, marginTop: 0.03125 };
   assert.deepEqual(placement(zoom), { scale: 1.125, left: -0.0625, top: -0.03125 });
+});
+
+test('variant save reuses each photo URL and QR after switching', async (t) => {
+  class Element {
+    constructor() {
+      this.children = [];
+      this.listeners = new Map();
+      this.dataset = {};
+      this.style = { setProperty() {} };
+      this.value = '';
+      this.hidden = false;
+      const classes = new Set();
+      this.classList = {
+        add: (name) => classes.add(name),
+        remove: (name) => classes.delete(name),
+        contains: (name) => classes.has(name),
+        toggle: (name, force) => {
+          const enabled = force === undefined ? !classes.has(name) : force;
+          if (enabled) classes.add(name);
+          else classes.delete(name);
+          return enabled;
+        },
+      };
+    }
+    set innerHTML(value) { this.html = value; this.children = []; }
+    get innerHTML() { return this.html || ''; }
+    appendChild(child) { this.children.push(child); return child; }
+    querySelectorAll(selector) {
+      if (selector === '.variant-option') return this.children.filter((child) => child.className === 'variant-option');
+      return [];
+    }
+    setAttribute(name, value) { this[name] = value; }
+    removeAttribute(name) { delete this[name]; }
+    getBoundingClientRect() { return { height: 0 }; }
+    addEventListener(type, listener) {
+      if (!this.listeners.has(type)) this.listeners.set(type, []);
+      this.listeners.get(type).push(listener);
+    }
+    async click() {
+      if (this.disabled) return;
+      for (const listener of this.listeners.get('click') || []) await listener({ target: this });
+    }
+  }
+
+  const elements = new Map();
+  const document = {
+    getElementById(id) {
+      if (!elements.has(id)) elements.set(id, new Element());
+      return elements.get(id);
+    },
+    createElement: () => new Element(),
+    addEventListener() {},
+  };
+  const variants = ['data:image/png;base64,QQ==', 'data:image/png;base64,Qg=='];
+  const posts = [];
+  const qrUrls = [];
+  const pendingSaves = [];
+  let deferNextSave = false;
+  let failNextSave = false;
+  let failQr = false;
+  const qrContext = {};
+  vm.runInNewContext(await fs.readFile(path.join(root, 'public/vendor/qrcode.js'), 'utf8'), qrContext);
+  const window = {
+    localStorage: { getItem: () => null },
+    addEventListener() {},
+    qrcode(...args) {
+      if (failQr) throw new Error('synthetic QR error');
+      const qr = qrContext.qrcode(...args);
+      const addData = qr.addData;
+      qr.addData = (value, ...rest) => { qrUrls.push(value); return addData(value, ...rest); };
+      return qr;
+    },
+  };
+  const context = {
+    document,
+    window,
+    console,
+    variants,
+    photoFraming: require('../public/framing'),
+    Image: class { set src(value) { this.onerror(); } },
+    getComputedStyle: () => ({ marginBottom: '0' }),
+    setTimeout: () => 1,
+    clearTimeout() {},
+    setInterval: () => 1,
+    clearInterval() {},
+    cancelAnimationFrame() {},
+    fetch: async (url, options) => {
+      assert.equal(url, '/api/photos');
+      assert.equal(options.method, 'POST');
+      const payload = JSON.parse(options.body);
+      const variant = variants.findIndex((value) => value.endsWith(`,${payload.imageBase64}`));
+      assert.notEqual(variant, -1);
+      const id = `synthetic-${posts.length + 1}`;
+      const savedUrl = `https://example.test/${id}`;
+      posts.push({ variant: variant === 0 ? 'A' : 'B', id, url: savedUrl });
+      const response = failNextSave
+        ? { ok: false, json: async () => ({ error: 'Synthetic save failed.' }) }
+        : { ok: true, json: async () => ({ id, url: savedUrl }) };
+      failNextSave = false;
+      if (deferNextSave) {
+        deferNextSave = false;
+        return new Promise((resolve) => pendingSaves.push(() => resolve(response)));
+      }
+      return response;
+    },
+  };
+  const source = await fs.readFile(path.join(root, 'public/app.js'), 'utf8');
+  const marker = '  // Init';
+  assert.equal(source.split(marker).length, 2);
+  assert.equal(source.split('  restoreSession();').length, 2);
+  const setup = `  composeFinalImage = async (dataUrl) => dataUrl;
+  currentSessionCode = 'synthetic-session';
+  saveReceipt = 'synthetic-receipt';
+  window.testKiosk = { clear: clearAttendeeState, load: loadImage, show: () => showResult(variants, { compare: false }) };
+  showResult(variants, { compare: false });
+`;
+  vm.runInNewContext(source.replace(marker, `${marker}\n${setup}`).replace('  restoreSession();', ''), context, { filename: 'public/app.js' });
+
+  const picker = document.getElementById('variant-picker');
+  const save = document.getElementById('btn-save');
+  const done = document.getElementById('btn-save-modal-close');
+  const modal = document.getElementById('save-modal');
+  const link = document.getElementById('save-link');
+  const qr = document.getElementById('save-qr');
+  assert.equal(picker.children.length, 2);
+  const observations = [];
+  for (const [index, variant] of [[0, 'A'], [1, 'B'], [0, 'A'], [0, 'A']]) {
+    await picker.children[index].click();
+    assert.equal(document.getElementById('result-photo').src, variants[index]);
+    await save.click();
+    assert.equal(modal.hidden, false, document.getElementById('save-error').textContent);
+    observations.push({ variant, url: link.textContent, qr: qr.innerHTML, qrUrl: qrUrls[qrUrls.length - 1] });
+    await done.click();
+    assert.equal(modal.hidden, true);
+  }
+  t.diagnostic(`selected/returned: ${observations.map(({ variant, url }) => `${variant}=${url.split('/').pop()}`).join(', ')}; POSTs: ${posts.length}; POST variants: ${posts.map(({ variant }) => variant).join(', ')}`);
+  for (const observation of observations) {
+    assert.equal(observation.qrUrl, observation.url);
+    assert.ok(observation.qr.startsWith('<svg'));
+  }
+  assert.notEqual(observations[0].qr, observations[1].qr);
+  assert.equal(posts[0].variant, 'A');
+  assert.equal(posts[1].variant, 'B');
+  assert.notEqual(observations[0].url, observations[1].url);
+  assert.equal(observations[2].url, observations[0].url);
+  assert.equal(observations[2].qr, observations[0].qr);
+  assert.equal(observations[2].qrUrl, observations[0].url);
+  assert.equal(observations[3].url, observations[0].url);
+  assert.equal(observations[3].qr, observations[0].qr);
+  assert.equal(observations[3].qrUrl, observations[0].url);
+  assert.equal(posts.length, 2);
+
+  // A QR renderer failure must still expose the existing saved link.
+  failQr = true;
+  await save.click();
+  assert.equal(modal.hidden, false);
+  assert.equal(link.textContent, observations[0].url);
+  assert.equal(qr.textContent, 'QR code unavailable. Use the link below.');
+  assert.equal(posts.length, 2);
+  failQr = false;
+  await done.click();
+
+  const imageError = await window.testKiosk.load(variants[0]).then(() => null, (err) => err);
+  assert.equal(imageError.message, 'Failed to load image.');
+  assert.equal(imageError.message.includes(variants[0]), false);
+
+  // A new result must not inherit a previous result's saved URLs.
+  window.testKiosk.show();
+  await save.click();
+  assert.equal(posts.length, 3);
+  assert.notEqual(link.textContent, observations[0].url);
+  await done.click();
+
+  // Switching variants during a save must associate its reply with the
+  // originally selected photo, rather than displaying it for the new one.
+  window.testKiosk.show();
+  deferNextSave = true;
+  const firstSave = save.click();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(pendingSaves.length, 1);
+  const firstUrl = posts[posts.length - 1].url;
+  await picker.children[1].click();
+  pendingSaves.shift()();
+  await firstSave;
+  assert.equal(modal.hidden, true);
+  await picker.children[0].click();
+  const countBeforeReuse = posts.length;
+  await save.click();
+  assert.equal(link.textContent, firstUrl);
+  assert.equal(posts.length, countBeforeReuse);
+  await done.click();
+
+  // A delayed save must not open its modal after leaving the result screen.
+  window.testKiosk.show();
+  deferNextSave = true;
+  const leavingSave = save.click();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(pendingSaves.length, 1);
+  await document.getElementById('btn-regenerate').click();
+  pendingSaves.shift()();
+  await leavingSave;
+  t.diagnostic(`after navigating back during save: modal.hidden=${modal.hidden}`);
+  assert.equal(modal.hidden, true);
+
+  // Preserve a failed save on its variant when another is selected in flight.
+  window.testKiosk.show();
+  deferNextSave = true;
+  failNextSave = true;
+  const failingSave = save.click();
+  await new Promise((resolve) => setImmediate(resolve));
+  await picker.children[1].click();
+  pendingSaves.shift()();
+  await failingSave;
+  const saveError = document.getElementById('save-error');
+  assert.equal(saveError.hidden, true);
+  await picker.children[0].click();
+  assert.equal(saveError.hidden, false);
+  assert.equal(saveError.textContent, 'Synthetic save failed.');
+  await picker.children[1].click();
+  assert.equal(saveError.hidden, true);
+  await picker.children[0].click();
+  await save.click();
+  assert.equal(saveError.hidden, true);
+  await done.click();
+
+  // A response from a previous attendee must not reveal their QR or unlock
+  // Save while the next attendee's request is still in flight.
+  window.testKiosk.show();
+  deferNextSave = true;
+  const oldSave = save.click();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(pendingSaves.length, 1);
+  const releaseOld = pendingSaves.shift();
+  window.testKiosk.clear();
+  assert.equal(link.textContent, '');
+  assert.equal(qr.innerHTML, '');
+  assert.equal(saveError.textContent, '');
+  assert.equal(modal.hidden, true);
+  window.testKiosk.show();
+  deferNextSave = true;
+  const newSave = save.click();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(pendingSaves.length, 1);
+  const newUrl = posts[posts.length - 1].url;
+  releaseOld();
+  await oldSave;
+  assert.equal(save.disabled, true);
+  assert.equal(modal.hidden, true);
+  pendingSaves.shift()();
+  await newSave;
+  assert.equal(link.textContent, newUrl);
+  assert.equal(modal.hidden, false);
+  assert.equal(save.disabled, false);
 });
 
 test('frame mapping uses the provided index-one asset and retains legacy fallback', async () => {

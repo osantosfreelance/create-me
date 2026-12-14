@@ -358,7 +358,7 @@ app.post('/api/generate', generateLimiter, sessionCodeMiddleware, async (req, re
     const receipt = crypto.randomBytes(32).toString('hex');
     const now = Date.now();
     for (const [token, entry] of saveReceipts) if (entry.expires < now) saveReceipts.delete(token);
-    saveReceipts.set(receipt, { sessionCode, expires: now + 30 * 60 * 1000 });
+    saveReceipts.set(receipt, { sessionCode, expires: now + 30 * 60 * 1000, remaining: images.length });
     res.json({ images, remaining, saveReceipt: receipt });
   } catch (err) {
     // Never log err.request/response bodies here — they may contain image data.
@@ -389,7 +389,8 @@ app.post('/api/photos', saveLimiter, sessionCodeMiddleware, async (req, res) => 
     const { imageBase64, mimeType, saveReceipt } = req.body || {};
     const { sessionCode } = resolveSession(req);
     const receipt = typeof saveReceipt === 'string' && saveReceipts.get(saveReceipt);
-    if (!(receipt && receipt.sessionCode === sessionCode && receipt.expires >= Date.now())) {
+    const eligibleReceipt = receipt && receipt.sessionCode === sessionCode && receipt.expires >= Date.now() && receipt.remaining > 0;
+    if (!eligibleReceipt) {
       let remaining;
       try {
         remaining = await credits.get(sessionCode);
@@ -405,16 +406,21 @@ app.post('/api/photos', saveLimiter, sessionCodeMiddleware, async (req, res) => 
       return res.status(400).json({ error: imageCheck.error });
     }
 
-    const claimedReceipt = receipt && receipt.sessionCode === sessionCode && receipt.expires >= Date.now()
-      && saveReceipts.delete(saveReceipt);
-    if (receipt && receipt.sessionCode === sessionCode && !claimedReceipt) {
+    const claimedReceipt = eligibleReceipt && receipt.expires >= Date.now() && receipt.remaining > 0;
+    if (claimedReceipt) {
+      receipt.remaining -= 1;
+      if (receipt.remaining === 0) saveReceipts.delete(saveReceipt);
+    } else if (receipt && receipt.sessionCode === sessionCode) {
       return res.status(403).json({ error: 'This save authorization has expired or was already used.' });
     }
     let saved;
     try {
       saved = await savePhoto({ imageBase64, mimeType: mimeType.toLowerCase(), sessionCode });
     } catch (err) {
-      if (claimedReceipt) saveReceipts.set(saveReceipt, receipt);
+      if (claimedReceipt) {
+        receipt.remaining += 1;
+        saveReceipts.set(saveReceipt, receipt);
+      }
       throw err;
     }
     const { id, createdAt } = saved;
