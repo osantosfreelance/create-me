@@ -128,6 +128,9 @@
   const adminFraming = document.getElementById('admin-framing');
   const adminPhotoScale = document.getElementById('admin-photo-scale');
   const adminPhotoOffset = document.getElementById('admin-photo-offset');
+  const adminPreviewPhoto = document.getElementById('admin-preview-photo');
+  const adminPreviewSample = document.getElementById('admin-preview-sample');
+  const adminPreviewStatus = document.getElementById('admin-preview-status');
   const adminFramingMessage = document.getElementById('admin-framing-message');
   const btnFramingSave = document.getElementById('btn-admin-framing-save');
   const btnFramingReset = document.getElementById('btn-admin-framing-reset');
@@ -1507,6 +1510,13 @@
     updateAdminMenu();
     adminModal.hidden = false;
     populateFramingFields();
+    const sample = kioskConfig.samples.find((entry) => entry.after);
+    adminPreviewSample.hidden = true;
+    adminPreviewSample.onload = () => { adminPreviewSample.hidden = false; };
+    adminPreviewSample.onerror = () => { adminPreviewSample.hidden = true; };
+    if (sample) adminPreviewSample.src = sample.after;
+    else adminPreviewSample.removeAttribute('src');
+    updateFramingPreview();
     adminFramingMessage.textContent = '';
     adminCredits.value = '';
     adminCreditsMessage.textContent = 'Loading remaining generations...';
@@ -1523,6 +1533,24 @@
     adminPhotoScale.value = String(zoom.scale);
     adminPhotoOffset.value = String(zoom.marginTop);
   }
+
+  function updateFramingPreview() {
+    const zoom = photoFraming.validate({ scale: adminPhotoScale.valueAsNumber, marginTop: adminPhotoOffset.valueAsNumber });
+    if (!zoom) {
+      adminPreviewStatus.textContent = 'Enter valid framing values to preview.';
+      return;
+    }
+    const placement = photoFraming.placement(zoom, frameOpening);
+    adminPreviewPhoto.style.left = `${placement.left * 100}%`;
+    adminPreviewPhoto.style.top = `${placement.top * 100}%`;
+    adminPreviewPhoto.style.width = `${placement.scale * 100}%`;
+    adminPreviewPhoto.style.height = `${placement.scale * 100}%`;
+    const saved = getPhotoZoom();
+    adminPreviewStatus.textContent = zoom.scale === saved.scale && zoom.marginTop === saved.marginTop
+      ? 'Saved framing preview.' : 'Draft preview — not saved.';
+  }
+
+  adminFraming.addEventListener('input', updateFramingPreview);
 
   async function saveFraming(photoZoom) {
     if (!operatorPin || adminModal.hidden || !currentSessionCode || btnFramingSave.disabled) return;
@@ -1542,6 +1570,7 @@
       kioskConfig.photoZoom = photoFraming.validate(data.photoZoom);
       applyPhotoZoom();
       populateFramingFields();
+      updateFramingPreview();
       adminFramingMessage.textContent = photoZoom ? 'Framing saved.' : 'Framing reset to session defaults.';
     } catch (err) {
       if (sessionCode === currentSessionCode) adminFramingMessage.textContent = err.message || 'Could not update framing.';

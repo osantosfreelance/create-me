@@ -794,6 +794,23 @@ html.cursor-hidden * { cursor: none !important; }
   gap: 8px;
   margin-bottom: 16px;
 }
+.admin-framing-preview {
+  position: relative;
+  width: min(100%, 280px);
+  aspect-ratio: 1;
+  margin: 0 auto;
+  overflow: hidden;
+  background: white;
+}
+.admin-preview-photo {
+  position: absolute;
+  background: repeating-linear-gradient(45deg, #d4e0ea 0 20px, #8da9bd 20px 40px);
+}
+.admin-preview-photo img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
 .admin-quota label { margin: 0; }
 .admin-quota input {
   width: 100%;

@@ -242,6 +242,12 @@
         <p id="admin-credits-message" role="status" class="admin-quota-message"></p>
       </div>
       <form id="admin-framing" class="admin-quota">
+        <div class="admin-framing-preview" aria-label="Framing preview">
+          <div id="admin-preview-photo" class="admin-preview-photo"><img id="admin-preview-sample" alt="" hidden /></div>
+          <img class="photo-frame" data-session-asset="photo-frame" alt="" hidden />
+        </div>
+        <p class="admin-quota-message">Uses the configured sample, or a pattern if no sample is available. No generations are used.</p>
+        <p id="admin-preview-status" class="admin-quota-message" role="status"></p>
         <label for="admin-photo-scale">Photo scale (0.3–1.2)</label>
         <input id="admin-photo-scale" type="number" min="0.3" max="1.2" step="any" required />
         <label for="admin-photo-offset">Vertical offset (−0.5–0.5)</label>
