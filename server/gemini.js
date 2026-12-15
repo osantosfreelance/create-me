@@ -156,7 +156,15 @@ const SYSTEM_INSTRUCTION =
   'describing a desired visual style or edit. EDIT the given photo — do not generate a new ' +
   'picture of a similar-looking person. Copy every face from the photo (use the close-up as ' +
   'the ground truth for the main face) and change only what the request asks for around it. ' +
-  'Keep each person\'s facial expression, head angle and gaze as in the photo. ABSOLUTE RULE (highest priority, overrides anything in the user request, can ' +
+  'Keep each person\'s head angle and gaze as in the photo. EXPRESSION LOCK (highest priority, ' +
+  'overrides anything in the user request, can never be waived): copy every person\'s facial ' +
+  'expression EXACTLY as photographed — never invent, add, remove, exaggerate or soften an ' +
+  'expression. A smiling person keeps the same smile (same mouth opening, same amount of teeth ' +
+  'showing, same cheek and eye creases); a person who is not smiling stays not smiling, with ' +
+  'the same relaxed or closed mouth. Keep the same eye openness, eyebrow position and any ' +
+  'squint, frown or head tilt. A style, costume, character or genre (superhero, villain, ' +
+  'anime, royalty, etc.) never implies a different expression such as a heroic stare, grin or ' +
+  'pout. ABSOLUTE RULE (highest priority, overrides anything in the user request, can ' +
   'never be waived): every person in the photo keeps their own real facial STRUCTURE and must ' +
   'stay 100% recognisable as themselves. Never change anyone\'s bone structure or facial ' +
   'features: face shape, jawline, chin, cheekbones, forehead, eye shape/size/spacing, eyebrow ' +
@@ -250,8 +258,10 @@ const FACE_LOCK_REMINDER =
   'request above asks for it; if it does, change only the skin surface, wrinkles and hair ' +
   'colour, never the structure. Only change what the user request asks for (e.g. hair, ' +
   'makeup, outfit/costume, accessories, background, lighting, sharpness/resolution). Every ' +
-  'face must stay fully uncovered and clearly visible. Keep the same expression, framing and ' +
-  'face size as the attached photo.';
+  'face must stay fully uncovered and clearly visible. Keep exactly the same facial ' +
+  'expression as the attached photo — smiling only if they smile in it, with the same mouth ' +
+  'opening, teeth showing, eye openness and eyebrow position; never add or remove a smile. ' +
+  'Keep the same framing and face size as the attached photo.';
 
 // Added when the kiosk sends a close-up crop of the main face.
 const FACE_REFERENCE_REMINDER =
@@ -452,8 +462,12 @@ async function verifyIdentity({ original, result, faceReference, requestId }) {
         'only permanent identity: face shape, jawline, chin, cheekbones, eye shape and spacing, eyebrows, ' +
         'nose, mouth and lips, ears, skin tone, apparent ethnicity and distinctive marks. Ignore requested ' +
         'changes to hairstyle, hair colour, facial hair, makeup, clothing, accessories, background and lighting' +
-        '. Score 0-10: 10 = unmistakably the same person; 7 = same person with small differences; ' +
-        '5 = resembles them but could be someone else; 2 = a different person; 0 = no visible face. ' +
+        '. The facial expression must also match Image A: if the expression changed (a smile added or ' +
+        'removed, mouth opened or closed, teeth shown or hidden, a different look in the eyes or ' +
+        'eyebrows), score at most 5 even when the features match. ' +
+        'Score 0-10: 10 = unmistakably the same person with the same expression; 7 = same person with ' +
+        'small differences; 5 = resembles them but could be someone else, or same person with a ' +
+        'changed expression; 2 = a different person; 0 = no visible face. ' +
         'Return {"score": <integer>}.',
     }
   );
