@@ -229,6 +229,8 @@ async function runScenario(browser, scenario, results) {
   await page.setViewport({ width: 820, height: 1180 });
   const pageErrors = [];
   page.on('pageerror', (err) => pageErrors.push(err.message));
+  const consoleLines = [];
+  page.on('console', (msg) => consoleLines.push(`[console.${msg.type()}] ${msg.text()}`));
   const t = createContext({ page, baseUrl: server.baseUrl, logs: server.logs, name: scenario.name, results });
   page.on('request', (req) => {
     if (req.url().endsWith('/api/generate')) t.requests.generate.push(JSON.parse(req.postData() || '{}'));
@@ -240,7 +242,7 @@ async function runScenario(browser, scenario, results) {
   } catch (err) {
     t.check('scenario completed', false, err.stack || String(err));
     await t.screenshot('failure').catch(() => {});
-    console.log(server.logs.slice(-30).map((line) => `    | ${line}`).join('\n'));
+    console.log([...consoleLines.slice(-10), ...server.logs.slice(-30)].map((line) => `    | ${line}`).join('\n'));
   } finally {
     await context.close().catch(() => {});
     await server.stop();
@@ -256,7 +258,7 @@ async function main() {
   const browser = await puppeteer.launch({
     executablePath: findBrowser(),
     headless: !args.headed,
-    args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--window-size=820,1180'],
+    // --disable-gpu: on some Windows machines Edge's video capture service    // crashes with the fake camera when GPU acceleration is on.    args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--disable-gpu', '--window-size=820,1180'],
   });
   const results = [];
   try {
