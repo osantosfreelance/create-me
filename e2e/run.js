@@ -126,9 +126,10 @@ function mockCalls(logs, name) {
 }
 
 // Helpers shared by scenarios; `t` is bound to one scenario run.
-function createContext({ page, baseUrl, logs, name, results }) {
+function createContext({ page, browser, baseUrl, logs, name, results }) {
   const t = {
     page,
+    browser,
     baseUrl,
     sessionCode: SESSION_CODE,
     pin: PIN,
@@ -154,20 +155,26 @@ function createContext({ page, baseUrl, logs, name, results }) {
       const res = await t.api('POST', '/api/operator/credits', { pin: PIN, remaining });
       if (res.status !== 200) throw new Error(`Setting credits failed: ${res.status}`);
     },
-    // Opens the kiosk and enters the session code; ends on the attract screen.
-    async openKiosk() {
-      await page.goto(baseUrl);
-      await page.waitForSelector('#session-code-input', { visible: true });
-      await page.type('#session-code-input', SESSION_CODE);
-      await page.click('#btn-session-code-submit');
-      await page.waitForSelector('#screen-attract.active');
+    // Shared operator settings for the session (what the operator menu saves).
+    async setSettings(settings) {
+      const res = await t.api('POST', '/api/operator/settings', { pin: PIN, settings });
+      if (res.status !== 200) throw new Error(`Setting kiosk settings failed: ${res.status}`);
+      return res.body.settings;
     },
-    async openOperatorMenu() {
-      for (let i = 0; i < 5; i += 1) await page.click('#operator-hotspot');
-      await page.waitForSelector('#pin-modal:not([hidden])');
-      for (const key of PIN) await page.click(`.pin-key[data-key="${key}"]`);
-      await page.click('.pin-key[data-key="ok"]');
-      await page.waitForSelector('#admin-modal:not([hidden])');
+    // Opens the kiosk and enters the session code; ends on the attract screen.
+    async openKiosk(target = page) {
+      await target.goto(baseUrl);
+      await target.waitForSelector('#session-code-input', { visible: true });
+      await target.type('#session-code-input', SESSION_CODE);
+      await target.click('#btn-session-code-submit');
+      await target.waitForSelector('#screen-attract.active');
+    },
+    async openOperatorMenu(target = page) {
+      for (let i = 0; i < 5; i += 1) await target.click('#operator-hotspot');
+      await target.waitForSelector('#pin-modal:not([hidden])');
+      for (const key of PIN) await target.click(`.pin-key[data-key="${key}"]`);
+      await target.click('.pin-key[data-key="ok"]');
+      await target.waitForSelector('#admin-modal:not([hidden])');
     },
     async closeOperatorMenu() {
       await page.click('#btn-admin-close');
@@ -185,12 +192,12 @@ function createContext({ page, baseUrl, logs, name, results }) {
       await page.waitForSelector('#screen-prompt.active', { timeout: 15000 });
     },
     // Types a prompt and taps Generate; resolves with ms until the result screen.
-    async generate(prompt = 'make me a cowboy', { expectScreen = 'result' } = {}) {
+    async generate(prompt = 'make me a cowboy', { expectScreen = 'result', timeout = 20000 } = {}) {
       await page.$eval('#prompt-input', (el) => { el.value = ''; });
       await page.type('#prompt-input', prompt);
       const started = Date.now();
       await page.click('#btn-generate');
-      await page.waitForSelector(`#screen-${expectScreen}.active`, { timeout: 20000 });
+      await page.waitForSelector(`#screen-${expectScreen}.active`, { timeout });
       return Date.now() - started;
     },
     resultState() {
@@ -231,12 +238,15 @@ async function runScenario(browser, scenario, results) {
   page.on('pageerror', (err) => pageErrors.push(err.message));
   const consoleLines = [];
   page.on('console', (msg) => consoleLines.push(`[console.${msg.type()}] ${msg.text()}`));
-  const t = createContext({ page, baseUrl: server.baseUrl, logs: server.logs, name: scenario.name, results });
+  const t = createContext({ page, browser, baseUrl: server.baseUrl, logs: server.logs, name: scenario.name, results });
   page.on('request', (req) => {
     if (req.url().endsWith('/api/generate')) t.requests.generate.push(JSON.parse(req.postData() || '{}'));
     if (req.url().endsWith('/api/generate/status')) t.requests.status += 1;
   });
   try {
+    // The dance GIF adds ~8s before every result, so scenarios that aren't
+    // about it turn it off (scenario.settings can override).
+    await t.setSettings({ danceGif: false, ...(scenario.settings || {}) });
     await scenario.run(t);
     t.check('no page errors', pageErrors.length === 0, pageErrors.join(' | '));
   } catch (err) {

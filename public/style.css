@@ -413,6 +413,90 @@ textarea:focus { border-color: var(--accent); }
 
 @keyframes spin { to { transform: rotate(360deg); } }
 
+/* ---------------------------------------------------------------------------
+   Dance GIF on the loading screen.
+   --------------------------------------------------------------------------- */
+#screen-loading.is-dancing .spinner {
+  width: 32px;
+  height: 32px;
+  border-width: 4px;
+  margin-bottom: 6px;
+}
+#screen-loading.is-dancing > p { margin: 0 0 6px; font-size: 0.9rem; color: var(--muted); }
+
+.dance {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+}
+.dance[hidden] { display: none; }
+
+.dance-title {
+  margin: 4px 0 10px;
+  font-size: clamp(1.15rem, 3vmin, 1.6rem);
+  font-weight: 800;
+  text-align: center;
+  color: var(--accent);
+}
+
+.dance-stage {
+  position: relative;
+  width: min(100%, 52vh);
+  width: min(100%, 52svh);
+  aspect-ratio: 1;
+  overflow: hidden;
+  background: var(--white);
+  border-radius: 12px;
+}
+
+.dance-count {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  font-size: clamp(4rem, 18vmin, 9rem);
+  font-weight: 900;
+  color: var(--white);
+  text-shadow: 0 4px 24px rgba(30, 41, 59, 0.6);
+}
+.dance-count.is-ticking { animation: countdown-tick 1s ease-out; }
+
+.dance-rec {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.55);
+  color: #fff;
+  font-size: 0.85rem;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+}
+.dance-rec[hidden] { display: none; }
+.dance-rec-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #ef4444;
+  animation: rec-blink 1s steps(2, start) infinite;
+}
+@keyframes rec-blink { to { visibility: hidden; } }
+
+.dance-status {
+  margin: 10px 0 0;
+  font-weight: 700;
+  text-align: center;
+}
+
 .session-code-form {
   display: flex;
   flex-direction: column;
@@ -788,6 +872,28 @@ html.cursor-hidden * { cursor: none !important; }
   cursor: default;
   border-style: dashed;
 }
+.variant-gif {
+  position: absolute;
+  left: 2px;
+  bottom: 2px;
+  padding: 0 5px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.65);
+  color: #fff;
+  font-size: 0.65rem;
+  font-weight: 800;
+  line-height: 16px;
+}
+
+/* The dance GIF already contains the frame and watermark: show it full size. */
+#result-stage.is-gif #result-stack {
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+}
+#result-stage.is-gif .photo-frame,
+#result-stage.is-gif .preview-watermark { display: none; }
 .variant-spinner {
   width: 24px;
   height: 24px;
@@ -942,7 +1048,8 @@ html.cursor-hidden * { cursor: none !important; }
 @media (prefers-reduced-motion: reduce) {
   .attract-placeholder,
   .attract-cta,
-  .countdown-number.is-ticking { animation: none; }
+  .countdown-number.is-ticking,
+  .dance-count.is-ticking { animation: none; }
   .attract-slide { transition: none; }
   .camera-flash.is-flashing { animation-duration: 0.2s; }
 }

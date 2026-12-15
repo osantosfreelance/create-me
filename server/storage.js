@@ -43,6 +43,7 @@ const MIME_EXTENSIONS = new Map([
   ['image/jpeg', 'jpg'],
   ['image/png', 'png'],
   ['image/webp', 'webp'],
+  ['image/gif', 'gif'],
 ]);
 
 // id -> { id, mimeType, sessionCode, createdAt, imagePath }
@@ -321,5 +322,6 @@ module.exports = {
   setHidden,
   deletePhoto,
   UUID_PATTERN,
+  MIME_EXTENSIONS,
   DATA_DIR,
 };

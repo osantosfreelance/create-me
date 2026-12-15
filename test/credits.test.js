@@ -96,6 +96,7 @@ async function startCreditsApi(t, script) {
     const response = await fetch(`${base}${endpoint}`, { method: body ? 'POST' : 'GET', headers: { 'Content-Type': 'application/json', 'X-Session-Code': session }, ...(body ? { body: JSON.stringify(body) } : {}) });
     return { status: response.status, body: await response.json() };
   }
+  call.base = base;
   return { dir, child, call, getOutput: () => output };
 }
 
@@ -545,4 +546,77 @@ test('frame mapping uses the provided index-one asset and retains legacy fallbac
   await fs.access(path.join(root, 'public/photo-frame-1.png'));
   assert.ok(app.includes('/photo-frame-${sessionAssetIndex}.png'));
   assert.ok(app.includes('/${index}-photo-frame.png'));
+});
+
+test('shared kiosk settings are PIN-protected, per session and pushed live', async (t) => {
+  const { dir, call } = await startCreditsApi(t, "require('./server/index');");
+  // version 0 = nothing stored yet (kiosks keep their local settings).
+  const defaults = { identityCheck: 'balanced', imageSize: '2K', mirror: true, danceGif: true, muted: false, camera: null, version: 0 };
+  assert.deepEqual((await call('/api/kiosk-settings')).body.settings, defaults);
+  assert.deepEqual((await call('/api/kiosk-config')).body.settings, defaults);
+  const endpoint = '/api/operator/settings';
+  assert.equal((await call(endpoint, { pin: 'wrong', settings: { mirror: false } })).status, 401);
+  assert.equal((await call(endpoint, { pin: '2026', settings: { mirror: false } }, 'invalid')).status, 401);
+  assert.equal((await call(endpoint, { pin: '2026', settings: { colour: 'red' } })).status, 400);
+  assert.equal((await call(endpoint, { pin: '2026', settings: { mirror: 'no' } })).status, 400);
+  assert.equal((await call(endpoint, { pin: '2026', settings: { camera: { label: 'bad\nlabel' } } })).status, 400);
+
+  // A second kiosk of the same session hears about the change straight away.
+  const pushed = [];
+  const ws = new WebSocket(call.base.replace('http', 'ws') + '/ws');
+  t.after(() => ws.close());
+  await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
+  const subscribed = new Promise((resolve) => {
+    ws.onmessage = (event) => {
+      const message = JSON.parse(event.data);
+      if (message.type === 'subscribed') resolve();
+      else pushed.push(message);
+    };
+  });
+  ws.send(JSON.stringify({ type: 'subscribe', sessionCode: 'demo' }));
+  await subscribed;
+
+  const update = { mirror: false, danceGif: false, camera: { label: 'USB Capture' }, identityCheck: 'strict' };
+  const expected = { ...defaults, ...update, version: 1 };
+  assert.deepEqual(await call(endpoint, { pin: '2026', settings: update }), { status: 200, body: { settings: expected } });
+  for (let i = 0; i < 50 && !pushed.length; i += 1) await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(pushed, [{ type: 'settings', settings: expected }]);
+  assert.deepEqual((await call('/api/kiosk-settings')).body.settings, expected);
+  assert.deepEqual((await call('/api/kiosk-settings', null, 'other')).body.settings, defaults);
+  assert.equal((await fs.readdir(path.join(dir, 'settings'))).length, 1);
+  // Partial updates keep the rest; null camera means "auto".
+  const reset = await call(endpoint, { pin: '2026', settings: { camera: null } });
+  assert.deepEqual(reset.body.settings, { ...expected, camera: null, version: 2 });
+
+  // Failed PIN attempts share one budget across all operator endpoints
+  // (5 failures above + 5 here), so this endpoint doesn't add guesses.
+  for (let i = 0; i < 5; i += 1) assert.equal((await call('/api/operator/verify', { pin: 'wrong' })).status, 401);
+  assert.equal((await call(endpoint, { pin: '2026', settings: { muted: true } })).status, 429);
+});
+
+test('the dance GIF gets its own save allowance and must be a real GIF', async (t) => {
+  const script = `const p = require.resolve('./server/gemini'); require.cache[p] = { id:p, filename:p, loaded:true, exports:{ generateImage:async () => ({ imageBase64:'YWJj', mimeType:'image/png' }), verifyIdentity:async () => 9, isConfigured:async () => true } }; require('./server/index');`;
+  const { call } = await startCreditsApi(t, script);
+  const image = { imageBase64: 'YWJj', mimeType: 'image/png' };
+  const gif = { imageBase64: 'R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==', mimeType: 'image/gif' };
+  // GIFs are never sent to the model.
+  assert.equal((await call('/api/operator/credits', { pin: '2026', remaining: 2 })).status, 200);
+  assert.equal((await call('/api/generate', { ...gif, prompt: 'blue sky' })).status, 400);
+
+  const withDance = await call('/api/generate', { ...image, prompt: 'blue sky', identityCheck: 'off', danceGif: true });
+  assert.equal(withDance.status, 200);
+  const { saveReceipt } = withDance.body;
+  assert.equal((await call('/api/photos', { imageBase64: 'YWJj', mimeType: 'image/gif', saveReceipt })).status, 400);
+  const savedGif = await call('/api/photos', { ...gif, saveReceipt });
+  assert.equal(savedGif.status, 200);
+  const response = await fetch(`${savedGif.body.url}/image`);
+  assert.equal(response.headers.get('content-type'), 'image/gif');
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()), Buffer.from(gif.imageBase64, 'base64'));
+  assert.equal((await call('/api/photos', { ...gif, saveReceipt })).status, 403);
+  // The GIF did not use up the photo saves.
+  assert.equal((await call('/api/photos', { ...image, saveReceipt })).status, 200);
+
+  const withoutDance = await call('/api/generate', { ...image, prompt: 'blue sky', identityCheck: 'off' });
+  assert.equal(withoutDance.status, 200);
+  assert.equal((await call('/api/photos', { ...gif, saveReceipt: withoutDance.body.saveReceipt })).status, 403);
 });

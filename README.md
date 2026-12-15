@@ -94,8 +94,15 @@ touch laptop:
   open a PIN pad. The correct PIN opens a menu with **Change session**,
    **Remaining generations**, **Camera**, **Mirror camera on/off**, **Face identity check**
    (off / lenient / balanced / strict — adds cost; the grade appears a few seconds after the photo),
-   **Photo quality** (2K ~20s / 1K ~15s),
+   **Photo quality** (2K ~20s / 1K ~15s), **Dance GIF on/off**,
    **Enter/Exit fullscreen**, and **Sound on/off**.
+   Camera (matched by name), mirror, identity check, photo quality, dance GIF
+   and sound are **shared by every kiosk using the same session code**: they are
+   stored on the server, loaded whenever the kiosk starts, wakes from the
+   attract screen or opens the menu, and pushed live to the other kiosks over
+   the WebSocket. If the server can't be reached, the change applies to that
+   kiosk only. Until an operator saves a setting for a session, each kiosk
+   keeps its own; the first save shares that kiosk's whole setup.
    The PIN comes from the `OPERATOR_PIN` environment variable (digits, up to 12) and is
   checked server-side, with rate limiting. **If `OPERATOR_PIN` is not set, the
   menu is disabled.** To change sessions you then have to clear the site data
@@ -105,11 +112,20 @@ touch laptop:
 - **Camera choice.** The operator menu's **Camera** dropdown lists **Auto
   (front camera)** plus every camera the device reports — e.g. an iPad's
   front and back cameras and a USB HDMI capture card (a DSLR/mirrorless via
-  HDMI). The choice is saved on the device (by id, falling back to the label)
-  and the list refreshes when a camera is plugged in or out. If the chosen
+  HDMI). The choice is shared with the session's other kiosks by camera name
+  (device ids differ per iPad) and the list refreshes when a camera is plugged in or out. If the chosen
   camera is missing, the kiosk uses the front camera and switches back when it
   reappears. USB cameras in Safari need iPadOS 17+; on the camera, enable a
   clean HDMI output so on-screen info does not end up in photos.
+- **Dance GIF while waiting (operator setting, default on).** While the AI
+  generates, the loading screen shows the live camera in the photo frame with
+  "show us your moves!", a 3-2-1 countdown and a 5-second recording (10 fps,
+  480 px). The clip is encoded on the iPad into a boomerang GIF (forward then
+  backward, at real-time speed) and offered as a third option next to the AI
+  photos. It saves like a photo (one GIF per generation, checked server-side
+  to be a real GIF under 9 MB) and shows in the portal and wall mode. It is
+  skipped when no prompt is used, and turning it off removes the ~8 s
+  countdown + recording before the result.
 - **iPad / iPhone.** Safari does not allow web pages to go fullscreen. Use
   **Guided Access** (Settings → Accessibility → Guided Access) to lock the
   device to the browser.
@@ -573,6 +589,9 @@ something the model guarantees on its own. Several things work together in
 - **Same framing.** The model is told to keep each person at the same size and
   position — zooming out shrinks the face and loses likeness; fitting the
   photo into the frame is done afterwards by the operator framing setting.
+- **Same expression.** The model is told to keep each person's exact facial
+  expression (a smile stays the same smile, a neutral face stays neutral);
+  the likeness grade treats a changed expression as a mismatch.
 
 If faces still drift after this, the remaining options are **Nano Banana Pro**
 (higher fidelity, slower/pricier) or compositing the original face region back
@@ -689,7 +708,8 @@ npm run test:e2e   # end-to-end kiosk scenarios in a headless browser
 the AI replaced by a fast fake (`e2e/mock-server.js`, no cloud credentials and
 no cost), drives the kiosk in a headless Edge/Chrome with a fake camera and
 checks the operator menu (camera, mirror and live framing preview, identity
-check, photo quality), progressive results with the background likeness grade
+check, photo quality), settings shared live between two kiosks, the dance GIF
+(countdown, recording, GIF option, saving, portal/wall), progressive results with the background likeness grade
 and warnings, saving (including a photo that arrives after another was
 saved), the portal and wall mode, "Change style" / "Start over" and the error
 screen. Scenarios live in `e2e/scenarios.js`; add one there for every new
@@ -716,14 +736,16 @@ server/
   variant-jobs.js - in-memory state for progressive results (/api/generate/status)
   storage.js      - durable file-backed store for saved photos (DATA_DIR),
                     incl. hide/delete moderation
-  realtime.js     - WebSocket fan-out that pushes photo changes to the portal
+  realtime.js     - WebSocket fan-out that pushes photo and settings changes
   kiosk-config.js - loads and validates config/kiosk.json
+  kiosk-settings.js - shared operator settings per session code (DATA_DIR)
 public/
   index.html  - kiosk UI markup (attract / camera / prompt / loading / result / error screens)
   style.css   - kiosk styling
   app.js      - attract loop, countdown capture, presets, variants and
                 before/after compare, save, idle reset, operator menu
   camera-select.js - camera list / saved-choice matching for the operator menu
+  gif-encoder.js - in-browser GIF encoder for the boomerang dance GIF
   kiosk.js    - kiosk hardening: no context menu/selection, cursor auto-hide,
                 wake lock, fullscreen helpers
   no-zoom.js  - locks both pages at 100% zoom (pinch / double-tap / ctrl-wheel)

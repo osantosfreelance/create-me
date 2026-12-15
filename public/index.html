@@ -134,6 +134,16 @@
       </header>
       <div class="spinner" aria-label="Generating"></div>
       <p>Generating your image&hellip; this can take up to 30 seconds.</p>
+      <div id="dance" class="dance" hidden>
+        <p class="dance-title">While the AI works its magic&hellip; show us your moves! &#128131;&#128378;</p>
+        <div class="dance-stage">
+          <video id="dance-video" autoplay playsinline muted></video>
+          <img class="photo-frame" data-session-asset="photo-frame" alt="" hidden />
+          <div id="dance-count" class="dance-count" aria-live="assertive"></div>
+          <div id="dance-rec" class="dance-rec" hidden><span class="dance-rec-dot"></span>REC</div>
+        </div>
+        <p id="dance-status" class="dance-status" role="status">Get ready to dance!</p>
+      </div>
     </section>
 
     <!-- Screen 4: Result -->
@@ -275,6 +285,13 @@
         <p class="admin-quota-message">2K gives the AI more pixels of the face to keep, so people look more like themselves.</p>
         <p id="admin-image-size-message" role="status" class="admin-quota-message"></p>
       </div>
+      <div class="admin-quota">
+        <label for="btn-admin-dance">Dance GIF while waiting</label>
+        <button id="btn-admin-dance" class="btn btn-secondary" type="button">Dance GIF: on</button>
+        <p class="admin-quota-message">While the AI works, attendees get a 3-2-1 countdown and a 5-second dance clip that becomes a boomerang GIF, offered next to the AI photos.</p>
+        <p id="admin-dance-message" role="status" class="admin-quota-message"></p>
+      </div>
+      <p class="admin-quota-message">Settings above are shared by every kiosk using this session code.</p>
       <form id="admin-framing" class="admin-quota">
         <div class="admin-framing-preview" aria-label="Framing preview">
           <div id="admin-preview-photo" class="admin-preview-photo"><img id="admin-preview-sample" alt="" hidden /><video id="admin-preview-video" autoplay playsinline muted hidden></video></div>
@@ -310,6 +327,7 @@
   <script src="/framing.js"></script>
   <script src="/camera-select.js"></script>
   <script src="/face-crop.js"></script>
+  <script src="/gif-encoder.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

@@ -72,6 +72,13 @@ module.exports = [
       t.check('photo quality defaults to 2K', (await page.$eval('#admin-image-size', (s) => s.value)) === '2K');
       await page.select('#admin-image-size', '1K');
       t.check('photo quality saved', (await page.evaluate(() => localStorage.getItem('createMe.imageSize'))) === '1K');
+
+      t.check('dance GIF toggle shown (off for this run)', /off$/.test(await page.$eval('#btn-admin-dance', (b) => b.textContent.trim())));
+      await page.click('#btn-admin-dance');
+      await page.waitForFunction(() => /Applies to every kiosk/.test(document.getElementById('admin-dance-message').textContent), { timeout: 5000 }).catch(() => {});
+      const shared = (await t.api('GET', '/api/kiosk-settings')).body.settings;
+      t.check('menu changes are stored on the server', shared.identityCheck === 'strict' && shared.imageSize === '1K' &&
+        shared.mirror === false && shared.danceGif === true && shared.camera === null, json(shared));
       await t.screenshot('menu');
       await t.closeOperatorMenu();
       t.check('camera released when the menu closes on the attract screen', await page.$eval('#admin-preview-video', (v) => !v.srcObject));
@@ -86,6 +93,165 @@ module.exports = [
       }));
       t.check('settings survive a reload', persisted.identity === 'strict' && persisted.size === '1K' && /off$/.test(persisted.mirror), json(persisted));
       await t.closeOperatorMenu();
+    },
+  },
+
+  {
+    name: 'shared-settings',
+    description: 'settings are per session on the server: a second kiosk loads them and gets changes live',
+    async run(t) {
+      const { page } = t;
+      await t.setSettings({ identityCheck: 'lenient', imageSize: '1K' });
+      // A second iPad: its own browser profile, so nothing is shared locally.
+      const otherContext = await t.browser.createBrowserContext();
+      try {
+        await otherContext.overridePermissions(t.baseUrl, ['camera', 'microphone']);
+        const other = await otherContext.newPage();
+        await other.setViewport({ width: 820, height: 1180 });
+        await t.openKiosk(other);
+        await t.openOperatorMenu(other);
+        const loaded = await other.evaluate(() => ({
+          identity: document.getElementById('admin-identity').value,
+          size: document.getElementById('admin-image-size').value,
+        }));
+        t.check('a new kiosk loads the session settings', loaded.identity === 'lenient' && loaded.size === '1K', json(loaded));
+
+        // Change settings on the first kiosk while the second has its menu open.
+        await t.openKiosk();
+        await t.openOperatorMenu();
+        await page.select('#admin-identity', 'strict');
+        await page.click('#btn-admin-mirror');
+        await page.waitForFunction(() => /Applies to every kiosk/.test(document.getElementById('admin-camera-message').textContent), { timeout: 5000 }).catch(() => {});
+        await other.waitForFunction(() => document.getElementById('admin-identity').value === 'strict' &&
+          /off$/.test(document.getElementById('btn-admin-mirror').textContent.trim()), { timeout: 5000 }).catch(() => {});
+        const live = await other.evaluate(() => ({
+          identity: document.getElementById('admin-identity').value,
+          mirror: document.getElementById('btn-admin-mirror').textContent.trim(),
+          videoMirrored: document.getElementById('video').classList.contains('is-mirrored'),
+        }));
+        t.check('changes reach the other kiosk live', live.identity === 'strict' && /off$/.test(live.mirror) && !live.videoMirrored, json(live));
+        await t.closeOperatorMenu(); 
+
+        // A kiosk that was offline catches up when it reloads.
+        await t.setSettings({ imageSize: '2K' });
+        await other.reload();
+        await other.waitForSelector('#screen-attract.active');
+        await t.openOperatorMenu(other);
+        t.check('a reloaded kiosk picks up changes', (await other.$eval('#admin-image-size', (s) => s.value)) === '2K');
+        await t.screenshot('first-kiosk');
+      } finally {
+        await otherContext.close().catch(() => {});
+      }
+    },
+  },
+
+  {
+    name: 'dance-gif',
+    description: 'loading screen films a dance; the boomerang GIF is offered, saved and shown in portal + wall',
+    env: { E2E_GEN_DELAYS: '1000,2000', E2E_SCORES: '9,9' },
+    settings: { danceGif: true },
+    async run(t) {
+      const { page } = t;
+      await t.setCredits(1);
+      await t.openKiosk();
+      await t.takePhoto();
+      await page.$eval('#prompt-input', (el) => { el.value = ''; });
+      await page.type('#prompt-input', 'make me a disco star');
+      const started = Date.now();
+      await page.click('#btn-generate');
+      await page.waitForSelector('#screen-loading.active');
+      await page.waitForFunction(() => !document.getElementById('dance').hidden && /\d/.test(document.getElementById('dance-count').textContent), { timeout: 3000 }).catch(() => {});
+      const loading = await page.evaluate(() => ({
+        dance: !document.getElementById('dance').hidden,
+        title: document.querySelector('.dance-title').textContent,
+        count: document.getElementById('dance-count').textContent,
+        frame: Boolean(document.querySelector('#dance .photo-frame')),
+      }));
+      t.check('loading screen invites a dance with a countdown', loading.dance && /moves/i.test(loading.title) && /^[123]$/.test(loading.count), json(loading));
+      await t.screenshot('countdown');
+      await page.waitForSelector('#dance-rec:not([hidden])', { timeout: 6000 }).catch(() => {});
+      t.check('recording indicator shown', await page.$eval('#dance-rec', (el) => !el.hidden));
+      await t.screenshot('recording');
+      await page.waitForSelector('#screen-result.active', { timeout: 30000 });
+      const waited = Date.now() - started;
+      t.check('result waits for the dance to finish', waited >= 7500, `${waited}ms`);
+      t.check('server told about the dance', (t.requests.generate[0] || {}).danceGif === true, json(t.requests.generate[0]));
+
+      await page.waitForSelector('#variant-picker button.variant-option.is-gif', { timeout: 20000 }).catch(() => {});
+      const options = await page.$$eval('#variant-picker button.variant-option', (els) => els.map((b) => ({
+        gif: b.classList.contains('is-gif'),
+        label: b.getAttribute('aria-label'),
+      })));
+      t.check('two AI photos plus the dance GIF, GIF last', options.length === 3 && options[2].gif && !options[0].gif && !options[1].gif, json(options));
+      t.check('picker selection stays on the first photo', await page.$eval('#variant-picker button.variant-option', (b) => b.classList.contains('is-selected')));
+
+      await page.click('#variant-picker button.variant-option.is-gif');
+      const gif = await page.evaluate(() => {
+        const img = document.getElementById('result-photo');
+        const bytes = atob(img.src.split(',')[1] || '');
+        return {
+          isGif: img.src.startsWith('data:image/gif;base64,R0lGOD'),
+          kb: Math.round(bytes.length / 1024),
+          frames: (bytes.match(/\x21\xf9\x04/g) || []).length,
+          staged: document.getElementById('result-stage').classList.contains('is-gif'),
+          compare: !document.getElementById('compare-handle').hidden,
+        };
+      });
+      t.check('GIF shown full size with no compare slider', gif.isGif && gif.staged && !gif.compare, json(gif));
+      t.check('GIF is a boomerang under 9 MB', gif.frames >= 40 && gif.kb > 0 && gif.kb < 9 * 1024, json(gif));
+      await t.screenshot('gif-selected');
+
+      const gifError = await t.save();
+      t.check('GIF saves', gifError === '', gifError);
+      await page.click('#btn-save-modal-close');
+      await page.click('#variant-picker button.variant-option:nth-child(1)');
+      const photoError = await t.save();
+      t.check('an AI photo still saves after the GIF', photoError === '', photoError);
+      await page.click('#btn-save-modal-close');
+
+      const photos = (await t.api('GET', '/api/photos')).body;
+      const list = Array.isArray(photos) ? photos : (photos && (photos.photos || photos.items)) || [];
+      const types = [];
+      for (const p of list) {
+        const res = await fetch(`${t.baseUrl}/${p.id}/image`);
+        types.push(res.headers.get('content-type'));
+      }
+      t.check('server stored the GIF and the photo', types.length === 2 && types.some((ct) => /image\/gif/.test(ct)), json(types));
+
+      await page.goto(`${t.baseUrl}/portal.html`);
+      await page.waitForSelector('#session-code-input', { visible: true });
+      await page.type('#session-code-input', t.sessionCode);
+      await page.click('#btn-session-code-submit');
+      await page.waitForFunction(() => document.querySelectorAll('#gallery-grid img').length >= 2, { timeout: 10000 }).catch(() => {});
+      t.check('portal lists the GIF and the photo', (await page.$$eval('#gallery-grid img', (imgs) => imgs.filter((i) => i.naturalWidth > 0).length)) === 2);
+      await page.click('#btn-wall');
+      await page.waitForFunction(() => {
+        const img = document.getElementById('wall-photo');
+        return img && img.getAttribute('src') && img.complete && img.naturalWidth > 0;
+      }, { timeout: 10000 }).catch(() => {});
+      t.check('wall mode shows a photo', await page.$eval('#wall-photo', (img) => img.naturalWidth > 0));
+    },
+  },
+  {
+    name: 'dance-gif-cancel',
+    description: 'a failed generation stops the dance; "Back to Edit" leaves no recording running',
+    env: { E2E_GEN_FAIL: '1', E2E_GEN_DELAYS: '200,200' },
+    settings: { danceGif: true },
+    async run(t) {
+      const { page } = t;
+      await t.setCredits(5);
+      await t.openKiosk();
+      await t.takePhoto();
+      await t.generate('make me a knight', { expectScreen: 'error' });
+      const state = await page.evaluate(() => ({
+        hidden: document.getElementById('dance').hidden,
+        rec: !document.getElementById('dance-rec').hidden,
+      }));
+      t.check('dance stopped on failure', state.hidden && !state.rec, json(state));
+      await page.click('#btn-error-back');
+      await page.waitForSelector('#screen-prompt.active');
+      await sleep(1500);
+      t.check('no countdown continues on the prompt screen', (await page.$eval('#dance-count', (el) => el.textContent)) === '');
     },
   },
 

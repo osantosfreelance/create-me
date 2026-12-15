@@ -193,9 +193,28 @@ function validateImage(mimeType, base64) {
   return { ok: true };
 }
 
+// The kiosk's dance boomerang is saved as a GIF. GIFs are accepted only for
+// saving (never sent to the model), and must really start with a GIF header.
+const GIF_BASE64_PREFIXES = ['R0lGODlh', 'R0lGODdh']; // "GIF89a" / "GIF87a"
+
+/**
+ * Like validateImage, but also accepts image/gif (for saved photos).
+ * @returns {{ok: true} | {ok: false, error: string}}
+ */
+function validateSavedImage(mimeType, base64) {
+  if (typeof mimeType !== 'string' || mimeType.toLowerCase() !== 'image/gif') return validateImage(mimeType, base64);
+  const check = validateImage('image/png', base64);
+  if (!check.ok) return check;
+  if (!GIF_BASE64_PREFIXES.some((prefix) => base64.startsWith(prefix))) {
+    return { ok: false, error: 'Image data is not a GIF.' };
+  }
+  return { ok: true };
+}
+
 module.exports = {
   validatePrompt,
   validateImage,
+  validateSavedImage,
   analyzePrompt,
   MAX_PROMPT_LENGTH,
   MAX_IMAGE_BYTES,

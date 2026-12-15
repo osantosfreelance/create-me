@@ -13,7 +13,8 @@
  * every time a photo is saved for that session code, plus
  * `{"type":"photo-updated", id, hidden}` and `{"type":"photo-deleted", id}`
  * when an operator moderates one, letting the portal and wall update without
- * polling.
+ * polling. Kiosks subscribe the same way and receive
+ * `{"type":"settings", settings}` when an operator changes shared settings.
  *
  * Subscriber state is per-process, so the service must run as a single
  * instance (see scripts/gcp.ps1 / deploy/gcp/cloudbuild.yaml). Scaling out would
@@ -75,6 +76,12 @@ function broadcastPhotoUpdated(sessionCode, { id, hidden }) {
 
 function broadcastPhotoDeleted(sessionCode, id) {
   broadcast(sessionCode, { type: 'photo-deleted', id });
+}
+
+// Kiosks subscribe too, so operator settings changed on one kiosk apply to
+// every kiosk of the session straight away.
+function broadcastSettings(sessionCode, settings) {
+  broadcast(sessionCode, { type: 'settings', settings });
 }
 
 /**
@@ -168,4 +175,4 @@ function attachRealtime(server, { isValidSessionCode }) {
   return wss;
 }
 
-module.exports = { attachRealtime, broadcastPhoto, broadcastPhotoUpdated, broadcastPhotoDeleted };
+module.exports = { attachRealtime, broadcastPhoto, broadcastPhotoUpdated, broadcastPhotoDeleted, broadcastSettings };

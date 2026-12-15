@@ -21,16 +21,17 @@ const https = require('https');
 const helmet = require('helmet');
 const rateLimit = require('express-rate-limit');
 const { generateImage, detectFace, verifyIdentity, isConfigured, parseImageSize } = require('./gemini');
-const { validatePrompt, validateImage } = require('./guardrails');
+const { validatePrompt, validateImage, validateSavedImage } = require('./guardrails');
 const { IDENTITY_LEVELS, resolveIdentityLevel } = require('./identity');
 const { createJobStore } = require('./variant-jobs');
 const storage = require('./storage');
 const credits = require('./credits');
 const saveReceipts = new Map();
 const variantJobs = createJobStore();
-const { savePhoto, findPhoto, listPhotosForSession, setHidden, deletePhoto, UUID_PATTERN } = storage;
-const { attachRealtime, broadcastPhoto, broadcastPhotoUpdated, broadcastPhotoDeleted } = require('./realtime');
+const { savePhoto, findPhoto, listPhotosForSession, setHidden, deletePhoto, UUID_PATTERN, MIME_EXTENSIONS } = storage;
+const { attachRealtime, broadcastPhoto, broadcastPhotoUpdated, broadcastPhotoDeleted, broadcastSettings } = require('./realtime');
 const { configForSession, findPreset, readFraming, writeFraming, validatePhotoZoom } = require('./kiosk-config');
+const kioskSettings = require('./kiosk-settings');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -201,13 +202,30 @@ app.get('/api/kiosk-config', sessionCodeMiddleware, async (req, res) => {
     console.error(`[${req.requestId}] framing:read-failed`, err.message);
     return null;
   });
+  const settings = await kioskSettings.readSettings(sessionCode).catch((err) => {
+    console.error(`[${req.requestId}] settings:read-failed`, err.message);
+    return null;
+  });
   res.set('Cache-Control', 'no-store');
   res.json({
     attractShowsRecentPhotos: cfg.attractShowsRecentPhotos,
     samples: cfg.samples,
     presets: cfg.presets,
     photoZoom: override || cfg.photoZoom,
+    settings,
   });
+});
+
+// Shared operator settings for the caller's session (see server/kiosk-settings.js).
+// Kiosks re-read them when the operator menu opens and when an attendee starts.
+app.get('/api/kiosk-settings', sessionCodeMiddleware, async (req, res) => {
+  try {
+    res.set('Cache-Control', 'no-store');
+    res.json({ settings: await kioskSettings.readSettings(resolveSession(req).sessionCode) });
+  } catch (err) {
+    console.error(`[${req.requestId}] settings:read-failed`, err.message);
+    res.status(503).json({ error: 'Could not load kiosk settings.' });
+  }
 });
 
 // Operator PIN unlocks the kiosk's hidden admin sheet (change session, exit
@@ -222,6 +240,18 @@ const operatorLimiter = rateLimit({
   message: { error: 'Too many attempts. Please wait a few minutes.' },
 });
 
+// Failed PIN attempts are counted once across every PIN-protected endpoint,
+// so adding endpoints never multiplies the guessing rate. Settings uses only
+// this one, so an operator flipping several settings is never locked out.
+const pinFailureLimiter = rateLimit({
+  windowMs: 5 * 60 * 1000,
+  max: 10,
+  skipSuccessfulRequests: true,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many attempts. Please wait a few minutes.' },
+});
+
 function pinMatches(candidate) {
   // Hash both sides so timingSafeEqual gets equal-length buffers and the
   // comparison time doesn't leak the PIN's length either.
@@ -230,7 +260,7 @@ function pinMatches(candidate) {
   return crypto.timingSafeEqual(a, b);
 }
 
-app.post('/api/operator/verify', operatorLimiter, (req, res) => {
+app.post('/api/operator/verify', operatorLimiter, pinFailureLimiter, (req, res) => {
   if (!OPERATOR_PIN) {
     return res.status(404).json({ error: 'Operator panel is disabled (OPERATOR_PIN is not set).' });
   }
@@ -243,7 +273,7 @@ app.post('/api/operator/verify', operatorLimiter, (req, res) => {
   res.json({ ok: true });
 });
 
-app.post('/api/operator/framing', operatorLimiter, sessionCodeMiddleware, async (req, res) => {
+app.post('/api/operator/framing', operatorLimiter, pinFailureLimiter, sessionCodeMiddleware, async (req, res) => {
   const pin = req.body && typeof req.body.pin === 'string' ? req.body.pin.trim() : '';
   if (!OPERATOR_PIN) return res.status(404).json({ error: 'Operator panel is disabled.' });
   if (!pin || pin.length > 64 || !pinMatches(pin)) return res.status(401).json({ error: 'Incorrect PIN.' });
@@ -260,6 +290,24 @@ app.post('/api/operator/framing', operatorLimiter, sessionCodeMiddleware, async 
   }
 });
 
+app.post('/api/operator/settings', pinFailureLimiter, sessionCodeMiddleware, async (req, res) => {
+  const pin = req.body && typeof req.body.pin === 'string' ? req.body.pin.trim() : '';
+  if (!OPERATOR_PIN) return res.status(404).json({ error: 'Operator panel is disabled.' });
+  if (!pin || pin.length > 64 || !pinMatches(pin)) return res.status(401).json({ error: 'Incorrect PIN.' });
+  const check = kioskSettings.validateUpdate(req.body.settings);
+  if (!check.ok) return res.status(400).json({ error: check.error });
+  const { sessionCode } = resolveSession(req);
+  try {
+    const settings = await kioskSettings.updateSettings(sessionCode, check.value);
+    console.log(`[${req.requestId}] settings:updated keys=${Object.keys(check.value).join(',') || 'none'}`);
+    broadcastSettings(sessionCode, settings);
+    res.json({ settings });
+  } catch (err) {
+    console.error(`[${req.requestId}] settings:write-failed`, err.message);
+    res.status(503).json({ error: 'Could not save settings.' });
+  }
+});
+
 app.get('/api/credits', sessionCodeMiddleware, async (req, res) => {
   try {
     res.set('Cache-Control', 'no-store');
@@ -270,7 +318,7 @@ app.get('/api/credits', sessionCodeMiddleware, async (req, res) => {
   }
 });
 
-app.post('/api/operator/credits', operatorLimiter, sessionCodeMiddleware, async (req, res) => {
+app.post('/api/operator/credits', operatorLimiter, pinFailureLimiter, sessionCodeMiddleware, async (req, res) => {
   const pin = req.body && typeof req.body.pin === 'string' ? req.body.pin.trim() : '';
   if (!OPERATOR_PIN) return res.status(404).json({ error: 'Operator panel is disabled.' });
   if (!pin || pin.length > 64 || !pinMatches(pin)) return res.status(401).json({ error: 'Incorrect PIN.' });
@@ -307,7 +355,7 @@ function buildPrompt(assetIndex, presetId, freeText) {
 app.post('/api/generate', generateLimiter, sessionCodeMiddleware, async (req, res) => {
   const opStart = Date.now();
   try {
-    const { imageBase64, mimeType, prompt, presetId, faceImageBase64, faceMimeType, identityCheck, imageSize: imageSizeRaw } = req.body || {};
+    const { imageBase64, mimeType, prompt, presetId, faceImageBase64, faceMimeType, identityCheck, imageSize: imageSizeRaw, danceGif } = req.body || {};
     const { assetIndex, sessionCode } = resolveSession(req);
     const promptChars = typeof prompt === 'string' ? prompt.length : 0;
     const imageBytesApprox = typeof imageBase64 === 'string' ? Math.floor((imageBase64.length * 3) / 4) : 0;
@@ -406,11 +454,12 @@ app.post('/api/generate', generateLimiter, sessionCodeMiddleware, async (req, re
 
     // The receipt allows one save per delivered variant; later variants add
     // to it as they arrive (re-registering it, since a used-up receipt is
-    // removed from the map).
+    // removed from the map). When the kiosk films a dance boomerang while the
+    // attendee waits, it also allows saving that one GIF.
     const receipt = crypto.randomBytes(32).toString('hex');
     const now = Date.now();
     for (const [token, entry] of saveReceipts) if (entry.expires < now) saveReceipts.delete(token);
-    const receiptEntry = { sessionCode, expires: now + 30 * 60 * 1000, remaining: job.readyCount };
+    const receiptEntry = { sessionCode, expires: now + 30 * 60 * 1000, remaining: job.readyCount, gifRemaining: danceGif === true ? 1 : 0 };
     saveReceipts.set(receipt, receiptEntry);
     job.onReady = () => {
       receiptEntry.remaining += 1;
@@ -495,8 +544,12 @@ app.post('/api/photos', saveLimiter, sessionCodeMiddleware, async (req, res) => 
   try {
     const { imageBase64, mimeType, saveReceipt } = req.body || {};
     const { sessionCode } = resolveSession(req);
+    // GIFs (the dance boomerang) draw on their own allowance so a receipt can
+    // never be stretched into extra photo saves, or vice versa.
+    const allowance = typeof mimeType === 'string' && mimeType.toLowerCase() === 'image/gif' ? 'gifRemaining' : 'remaining';
     const receipt = typeof saveReceipt === 'string' && saveReceipts.get(saveReceipt);
-    const eligibleReceipt = receipt && receipt.sessionCode === sessionCode && receipt.expires >= Date.now() && receipt.remaining > 0;
+    const hasAllowance = () => receipt.expires >= Date.now() && receipt[allowance] > 0;
+    const eligibleReceipt = receipt && receipt.sessionCode === sessionCode && hasAllowance();
     if (!eligibleReceipt) {
       let remaining;
       try {
@@ -507,16 +560,16 @@ app.post('/api/photos', saveLimiter, sessionCodeMiddleware, async (req, res) => 
       if (remaining === 0) return res.status(403).json({ error: 'No generations remaining. Please ask the operator.' });
     }
 
-    const imageCheck = validateImage(mimeType, imageBase64);
+    const imageCheck = validateSavedImage(mimeType, imageBase64);
     if (!imageCheck.ok) {
       console.warn(`[${req.requestId}] save:reject image validation failed: ${imageCheck.error}`);
       return res.status(400).json({ error: imageCheck.error });
     }
 
-    const claimedReceipt = eligibleReceipt && receipt.expires >= Date.now() && receipt.remaining > 0;
+    const claimedReceipt = eligibleReceipt && hasAllowance();
     if (claimedReceipt) {
-      receipt.remaining -= 1;
-      if (receipt.remaining === 0) saveReceipts.delete(saveReceipt);
+      receipt[allowance] -= 1;
+      if (receipt.remaining === 0 && !receipt.gifRemaining) saveReceipts.delete(saveReceipt);
     } else if (receipt && receipt.sessionCode === sessionCode) {
       return res.status(403).json({ error: 'This save authorization has expired or was already used.' });
     }
@@ -525,7 +578,7 @@ app.post('/api/photos', saveLimiter, sessionCodeMiddleware, async (req, res) => 
       saved = await savePhoto({ imageBase64, mimeType: mimeType.toLowerCase(), sessionCode });
     } catch (err) {
       if (claimedReceipt) {
-        receipt.remaining += 1;
+        receipt[allowance] += 1;
         saveReceipts.set(saveReceipt, receipt);
       }
       throw err;
@@ -636,7 +689,7 @@ app.get(`/:uuid(${UUID_ROUTE_PATTERN})/image`, async (req, res) => {
     // photo, so shared/proxy caches must not hold a copy.
     res.set('Cache-Control', 'private, max-age=3600');
     if (req.query.download === '1') {
-      const ext = photo.mimeType === 'image/png' ? 'png' : photo.mimeType === 'image/webp' ? 'webp' : 'jpg';
+      const ext = MIME_EXTENSIONS.get(photo.mimeType) || 'jpg';
       res.attachment(`create-me-${req.params.uuid.slice(0, 8)}.${ext}`);
     }
     res.type(photo.mimeType).send(photo.buffer);

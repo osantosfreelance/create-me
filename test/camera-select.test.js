@@ -32,7 +32,14 @@ test('parses saved settings defensively', () => {
   assert.deepEqual(cameraSelect.parseSaved('{"deviceId":"b","label":"USB"}'), { deviceId: 'b', label: 'USB' });
   assert.equal(cameraSelect.parseSaved('not json'), null);
   assert.equal(cameraSelect.parseSaved(null), null);
-  assert.equal(cameraSelect.parseSaved('{"label":"USB"}'), null);
+  assert.deepEqual(cameraSelect.parseSaved('{"label":"USB"}'), { deviceId: '', label: 'USB' });
+  assert.equal(cameraSelect.parseSaved('{}'), null);
+});
+
+test('a label-only choice from another kiosk matches by label', () => {
+  const cameras = [{ deviceId: 'a', label: 'Front Camera' }, { deviceId: 'b', label: 'USB Capture' }];
+  assert.deepEqual(cameraSelect.resolveSelection({ deviceId: '', label: 'USB Capture' }, cameras), cameras[1]);
+  assert.equal(cameraSelect.resolveSelection({ deviceId: '', label: 'Elsewhere' }, cameras), null);
 });
 
 test('a chosen camera is requested by exact id, never by facing mode', () => {

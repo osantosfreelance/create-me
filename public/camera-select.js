@@ -9,12 +9,14 @@ const cameraSelect = (() => {
       .map((d, i) => ({ deviceId: d.deviceId, label: (d.label || '').trim() || `Camera ${i + 1}` }));
   }
 
+  // A label-only choice ({ deviceId: '', label }) comes from another kiosk via
+  // the shared settings: device ids differ per iPad, so it is matched by label.
   function parseSaved(value) {
     try {
       const saved = JSON.parse(value);
-      if (saved && typeof saved.deviceId === 'string' && saved.deviceId) {
-        return { deviceId: saved.deviceId, label: typeof saved.label === 'string' ? saved.label : '' };
-      }
+      const deviceId = saved && typeof saved.deviceId === 'string' ? saved.deviceId : '';
+      const label = saved && typeof saved.label === 'string' ? saved.label : '';
+      if (deviceId || label) return { deviceId, label };
     } catch {
       // Corrupt setting: treat as "auto".
     }
@@ -25,7 +27,7 @@ const cameraSelect = (() => {
   // fall back to the label ("Front Camera", "USB3.0 Capture", ...).
   function resolveSelection(saved, cameras) {
     if (!saved) return null;
-    return cameras.find((c) => c.deviceId === saved.deviceId) ||
+    return (saved.deviceId && cameras.find((c) => c.deviceId === saved.deviceId)) ||
       (saved.label && cameras.find((c) => c.label === saved.label)) ||
       null;
   }

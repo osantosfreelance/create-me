@@ -9,9 +9,10 @@
  *
  * The only things persisted (localStorage) are operator settings for this
  * device: the session code the operator unlocked the kiosk with, so attendees
- * never see the login screen, the sound on/off preference, the chosen camera
- * and whether it is mirrored, the face identity check level and the output
- * image size. All are
+ * never see the login screen, plus an offline cache of the shared operator
+ * settings (sound, camera, mirror, face identity check, image size, dance
+ * GIF). Those are stored on the server per session code, so every kiosk of a
+ * session uses the same values and changes are pushed live over /ws. All are
  * changed from the PIN-protected operator menu (5 quick taps on the top-left
  * corner).
  */
@@ -34,6 +35,7 @@
     mirror: 'createMe.mirror',
     identity: 'createMe.identityCheck',
     imageSize: 'createMe.imageSize',
+    danceGif: 'createMe.danceGif',
   };
 
   // Output resolution sent to the server (operator menu): 2K keeps the most
@@ -147,6 +149,13 @@
   const adminIdentityMessage = document.getElementById('admin-identity-message');
   const adminImageSize = document.getElementById('admin-image-size');
   const adminImageSizeMessage = document.getElementById('admin-image-size-message');
+  const btnAdminDance = document.getElementById('btn-admin-dance');
+  const adminDanceMessage = document.getElementById('admin-dance-message');
+  const danceBox = document.getElementById('dance');
+  const danceVideo = document.getElementById('dance-video');
+  const danceCount = document.getElementById('dance-count');
+  const danceRec = document.getElementById('dance-rec');
+  const danceStatus = document.getElementById('dance-status');
   const resultIdentityWarning = document.getElementById('result-identity-warning');
   const resultIdentityChecking = document.getElementById('result-identity-checking');
   const adminFraming = document.getElementById('admin-framing');
@@ -178,6 +187,8 @@
   // Face identity check strictness ("off" skips detection and grading).
   let identityLevel = faceCrop.parseLevel(readSetting(STORAGE_KEYS.identity));
   let imageSize = parseImageSize(readSetting(STORAGE_KEYS.imageSize));
+  // Film a boomerang GIF while the AI generates (operator setting).
+  let danceGifEnabled = readSetting(STORAGE_KEYS.danceGif) !== '0';
   // Close-up of the attendee's face, cropped in the background right after
   // capture; resolves to { base64, mimeType } or null. In-memory only.
   let faceReferencePromise = null;
@@ -187,18 +198,22 @@
   let resultImageDataUrl = null;
   let composedResultImage = null;
   let resultVariants = [];
-  // Parallel to resultVariants: the server's variant index and its identity
-  // verdict (off | checking | ok | warn | unknown).
+  // Parallel to resultVariants: the server's variant index (or 'gif' for the
+  // dance boomerang, always last) and its identity verdict
+  // (off | checking | ok | warn | unknown).
   let resultVariantIds = [];
   let resultVariantIdentity = [];
   // Variants still being generated in the background (shown as placeholders).
   let pendingVariantCount = 0;
+  // The dance GIF is still being encoded (shown as a placeholder after the photos).
+  let gifPending = false;
   // Bumped whenever the result is replaced or abandoned, which stops the
   // background status polling of the previous result.
   let variantFollowToken = 0;
-  // Save state is scoped to each variant of the current result and attendee.
-  let savedVariantUrls = [];
-  let savedVariantErrors = [];
+  // Save state is scoped to each variant (keyed by variant id) of the current
+  // result and attendee.
+  let savedVariantUrls = {};
+  let savedVariantErrors = {};
   let selectedVariantIndex = 0;
   let selectedPresetId = null;
   let generationInFlight = false;
@@ -474,6 +489,7 @@
         attractShowsRecentPhotos: data.attractShowsRecentPhotos === true,
         photoZoom: photoFraming.validate(data.photoZoom),
       };
+      if (data.settings) applySharedSettings(data.settings);
     } catch (err) {
       // Presets and samples are nice-to-haves: the booth still works without them.
       console.warn('Kiosk config could not be loaded; continuing without presets/samples.', err);
@@ -484,6 +500,8 @@
   }
 
   async function activateSession(code, assetIndex) {
+    closeSettingsSocket();
+    settingsVersion = -1;
     currentSessionCode = code;
     writeSetting(STORAGE_KEYS.sessionCode, code);
     document.getElementById('app').setAttribute('data-session-code', code);
@@ -491,11 +509,184 @@
     sessionCodeError.hidden = true;
     await Promise.all([loadKioskConfig(), frameOpeningPromise]);
     applyPhotoZoom();
+    connectSettingsSocket();
     enterAttract();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Shared operator settings: kept on the server per session code so every
+  // kiosk of a session behaves the same (an operator change on one iPad is
+  // pushed to the others over /ws). localStorage is only an offline cache.
+  // ---------------------------------------------------------------------------
+  let settingsFetchToken = 0;
+  // Server settings version last applied (-1 = none yet, 0 = nothing stored
+  // for this session, so the kiosk keeps its own local settings).
+  let settingsVersion = -1;
+  let settingsSocket = null;
+  let settingsSocketTimer = null;
+  let settingsSocketRetries = 0;
+  // A camera switch requested mid-countdown/recording waits until it ends.
+  let cameraRestartDeferred = false;
+
+  function cacheSettingsLocally() {
+    writeSetting(STORAGE_KEYS.identity, identityLevel === faceCrop.DEFAULT_LEVEL ? null : identityLevel);
+    writeSetting(STORAGE_KEYS.imageSize, imageSize === DEFAULT_IMAGE_SIZE ? null : imageSize);
+    writeSetting(STORAGE_KEYS.mirror, cameraMirrored ? null : '0');
+    writeSetting(STORAGE_KEYS.danceGif, danceGifEnabled ? null : '0');
+    writeSetting(STORAGE_KEYS.muted, muted ? '1' : null);
+  }
+
+  function applySharedSettings(settings) {
+    if (!settings || typeof settings !== 'object') return;
+    const version = Number.isSafeInteger(settings.version) && settings.version > 0 ? settings.version : 0;
+    // Responses and pushes can arrive out of order: never go back in time.
+    if (version < settingsVersion) return;
+    settingsVersion = version;
+    if (version === 0) return;
+    identityLevel = faceCrop.parseLevel(settings.identityCheck);
+    imageSize = parseImageSize(settings.imageSize);
+    danceGifEnabled = settings.danceGif !== false;
+    muted = settings.muted === true;
+    const mirror = settings.mirror !== false;
+    if (mirror !== cameraMirrored) {
+      cameraMirrored = mirror;
+      applyCameraMirror();
+    }
+    // Cameras are shared by label: device ids differ on every iPad.
+    const label = settings.camera && typeof settings.camera.label === 'string' ? settings.camera.label : '';
+    if (label !== (cameraChoice ? cameraChoice.label : '')) {
+      saveCameraChoice(label ? { deviceId: '', label } : null);
+      cameraFellBack = false;
+      restartCameraWhenIdle();
+    }
+    cacheSettingsLocally();
+    if (!adminModal.hidden) syncAdminFields();
+  }
+
+  function restartCameraWhenIdle() {
+    if (countdownTimer || danceIsFilming()) {
+      cameraRestartDeferred = true;
+      return;
+    }
+    cameraRestartDeferred = false;
+    restartCamera();
+  }
+
+  function flushDeferredCameraRestart() {
+    if (cameraRestartDeferred) restartCameraWhenIdle();
+  }
+
+  async function refreshSharedSettings() {
+    if (!currentSessionCode) return;
+    const sessionCode = currentSessionCode;
+    const token = ++settingsFetchToken;
+    try {
+      const res = await fetch('/api/kiosk-settings', { headers: { 'X-Session-Code': sessionCode }, cache: 'no-store' });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (token === settingsFetchToken && sessionCode === currentSessionCode) applySharedSettings(data.settings);
+    } catch {
+      // Offline: keep the cached settings.
+    }
+  }
+
+  // Saves an operator change for every kiosk of the session. The change is
+  // already applied (and cached) here, so a failure only means other kiosks
+  // won't see it.
+  async function pushSharedSettings(update, messageEl, savedText) {
+    cacheSettingsLocally();
+    const sessionCode = currentSessionCode;
+    // A fetch already in flight may carry the old value: ignore its answer.
+    settingsFetchToken += 1;
+    if (messageEl) messageEl.textContent = `${savedText} Sharing with other kiosks…`;
+    // First save for this session: share this kiosk's whole setup, not just
+    // the one change, so other kiosks don't fall back to defaults.
+    const settings = settingsVersion > 0 ? update : {
+      identityCheck: identityLevel,
+      imageSize,
+      mirror: cameraMirrored,
+      danceGif: danceGifEnabled,
+      muted,
+      camera: cameraChoice && cameraChoice.label ? { label: cameraChoice.label } : null,
+      ...update,
+    };
+    try {
+      const res = await fetch('/api/operator/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Session-Code': sessionCode || '' },
+        body: JSON.stringify({ pin: operatorPin, settings }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Could not reach the server.');
+      if (sessionCode !== currentSessionCode) return;
+      applySharedSettings(data.settings);
+      if (messageEl) messageEl.textContent = `${savedText} Applies to every kiosk in this session.`;
+    } catch (err) {
+      if (messageEl) messageEl.textContent = `${savedText} Saved on this kiosk only (${err.message || 'could not reach the server'}).`;
+    }
+  }
+
+  function connectSettingsSocket() {
+    clearTimeout(settingsSocketTimer);
+    settingsSocketTimer = null;
+    if (!currentSessionCode || settingsSocket || typeof WebSocket === 'undefined') return;
+    const sessionCode = currentSessionCode;
+    const scheme = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    let ws;
+    try {
+      ws = new WebSocket(`${scheme}//${window.location.host}/ws`);
+    } catch {
+      scheduleSettingsSocket();
+      return;
+    }
+    settingsSocket = ws;
+    // The session code goes in the body, never the URL.
+    ws.addEventListener('open', () => ws.send(JSON.stringify({ type: 'subscribe', sessionCode })));
+    ws.addEventListener('message', (event) => {
+      if (settingsSocket !== ws || sessionCode !== currentSessionCode) return;
+      let message;
+      try {
+        message = JSON.parse(event.data);
+      } catch {
+        return;
+      }
+      if (message.type === 'subscribed') {
+        settingsSocketRetries = 0;
+        // Catch up on changes made while the socket was down.
+        refreshSharedSettings();
+      } else if (message.type === 'settings') {
+        settingsFetchToken += 1;
+        applySharedSettings(message.settings);
+      }
+    });
+    ws.addEventListener('close', () => {
+      if (settingsSocket !== ws) return;
+      settingsSocket = null;
+      scheduleSettingsSocket();
+    });
+    // 'close' always follows 'error', so reconnection is handled there.
+    ws.addEventListener('error', () => ws.close());
+  }
+
+  function scheduleSettingsSocket() {
+    if (!currentSessionCode || settingsSocketTimer) return;
+    const delay = Math.min(30000, 1000 * 2 ** settingsSocketRetries) + Math.random() * 500;
+    settingsSocketRetries += 1;
+    settingsSocketTimer = setTimeout(connectSettingsSocket, delay);
+  }
+
+  function closeSettingsSocket() {
+    clearTimeout(settingsSocketTimer);
+    settingsSocketTimer = null;
+    settingsSocketRetries = 0;
+    const ws = settingsSocket;
+    settingsSocket = null;
+    if (ws) ws.close();
   }
 
   function showSessionLogin(message) {
     stopAttractLoop();
+    closeSettingsSocket();
     cameraWanted = false;
     adminPreviewWanted = false;
     stopCamera();
@@ -672,6 +863,8 @@
     cameraWanted = true;
     if (!mediaStream) startCamera();
     resetIdleTimer();
+    // Pick up operator changes even if a push was missed.
+    refreshSharedSettings();
   }
 
   screens.attract.addEventListener('click', leaveAttract);
@@ -851,6 +1044,7 @@
 
   function applyCameraMirror() {
     video.classList.toggle('is-mirrored', cameraMirrored);
+    danceVideo.classList.toggle('is-mirrored', cameraMirrored);
     adminPreviewVideo.classList.toggle('is-mirrored', cameraMirrored);
   }
 
@@ -936,6 +1130,7 @@
   // The kiosk view and the operator framing preview show the same stream.
   function setVideoStream(stream) {
     video.srcObject = stream;
+    danceVideo.srcObject = stream;
     adminPreviewVideo.srcObject = stream;
     adminPreviewVideo.hidden = !stream;
     adminPreviewSource.textContent = stream
@@ -981,6 +1176,7 @@
           countdownTimer = null;
           btnTakePhoto.disabled = false;
           showPromptForCapture();
+          flushDeferredCameraRestart();
         }, FLASH_TO_PROMPT_MS);
         return;
       }
@@ -1000,6 +1196,7 @@
     countdownTimer = null;
     countdownOverlay.hidden = true;
     btnTakePhoto.disabled = false;
+    flushDeferredCameraRestart();
   }
 
   function captureFrame() {
@@ -1070,6 +1267,184 @@
     ]).then((ref) => (token === faceReferenceToken ? ref : null));
   }
 
+  // ---------------------------------------------------------------------------
+  // Dance GIF: while the AI generates, a 3-2-1 countdown and a 5-second clip in
+  // the photo frame, turned into a looping boomerang GIF that is offered next
+  // to the AI photos (and saved/shown like any other photo).
+  // ---------------------------------------------------------------------------
+  const DANCE_COUNTDOWN_FROM = 3;
+  const DANCE_SECONDS = 5;
+  const DANCE_FPS = 10;
+  const DANCE_SIZE = 480;
+  // 7cs per frame plays the 10fps clip back about 1.4x faster: boomerang-style.
+  const DANCE_DELAY_CS = 7;
+  // Comfortably under the server's 10MB image limit.
+  const DANCE_MAX_BYTES = 9 * 1024 * 1024;
+  let dance = null;
+
+  function danceIsFilming() {
+    return Boolean(dance && (dance.phase === 'countdown' || dance.phase === 'recording'));
+  }
+
+  function stopDance() {
+    const state = dance;
+    dance = null;
+    danceBox.hidden = true;
+    danceRec.hidden = true;
+    danceCount.textContent = '';
+    screens.loading.classList.remove('is-dancing');
+    if (!state) return;
+    state.cancelled = true;
+    state.timers.forEach(clearTimeout);
+    state.timers.clear();
+    state.resolveFilmed();
+    flushDeferredCameraRestart();
+  }
+
+  // Starts the dance on the loading screen. Returns { filmed, gif } — filmed
+  // resolves when the camera is free again, gif with a data: URL (or null) —
+  // or null when the dance is off or there is no live camera picture.
+  function startDance() {
+    stopDance();
+    if (!danceGifEnabled || !window.gifEncoder || !mediaStream) return null;
+    const state = { phase: 'countdown', cancelled: false, timers: new Set() };
+    state.filmed = new Promise((resolve) => { state.resolveFilmed = resolve; });
+    dance = state;
+    const wait = (ms) => new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        state.timers.delete(timer);
+        resolve();
+      }, ms);
+      state.timers.add(timer);
+    });
+
+    danceBox.hidden = false;
+    screens.loading.classList.add('is-dancing');
+    danceRec.hidden = true;
+    danceStatus.textContent = 'Get ready to dance!';
+    danceVideo.play().catch(() => {});
+
+    const film = async () => {
+      const [frameImage, watermark] = await Promise.all([photoFrameImagePromise, watermarkImagePromise]);
+      for (let n = DANCE_COUNTDOWN_FROM; n > 0; n -= 1) {
+        if (state.cancelled) return null;
+        danceCount.textContent = String(n);
+        danceCount.classList.remove('is-ticking');
+        void danceCount.offsetWidth; // restart the CSS animation
+        danceCount.classList.add('is-ticking');
+        playBeep(n === 1 ? 1175 : 880);
+        await wait(1000);
+      }
+      if (state.cancelled) return null;
+      state.phase = 'recording';
+      danceCount.textContent = '';
+      danceRec.hidden = false;
+      danceStatus.textContent = 'Dance! 💃🕺';
+      playBeep(1568, 160);
+
+      const canvas = document.createElement('canvas');
+      canvas.width = DANCE_SIZE;
+      canvas.height = DANCE_SIZE;
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      const placement = getPhotoPlacement();
+      const frames = [];
+      const total = DANCE_SECONDS * DANCE_FPS;
+      const start = performance.now();
+      for (let i = 0; i < total; i += 1) {
+        await wait(Math.max(0, start + (i * 1000) / DANCE_FPS - performance.now()));
+        if (state.cancelled) return null;
+        if (drawDanceFrame(ctx, placement, frameImage, watermark)) {
+          frames.push(ctx.getImageData(0, 0, DANCE_SIZE, DANCE_SIZE).data);
+        }
+        const left = Math.ceil((total - i - 1) / DANCE_FPS);
+        danceStatus.textContent = left > 0 ? `Keep dancing! ${left}…` : 'Nice moves!';
+      }
+
+      state.phase = 'encoding';
+      danceRec.hidden = true;
+      danceStatus.textContent = 'Nice moves! Turning it into a GIF…';
+      state.resolveFilmed();
+      flushDeferredCameraRestart();
+      if (frames.length < 2) return null;
+
+      const shouldContinue = () => !state.cancelled;
+      let bytes = await window.gifEncoder.encodeAsync({
+        width: DANCE_SIZE,
+        height: DANCE_SIZE,
+        frames,
+        order: window.gifEncoder.boomerangOrder(frames.length),
+        delayCs: DANCE_DELAY_CS,
+      }, { shouldContinue });
+      if (bytes && bytes.length > DANCE_MAX_BYTES) {
+        // A very busy scene: keep every other frame (same speed, choppier).
+        const half = frames.filter((_, i) => i % 2 === 0);
+        bytes = await window.gifEncoder.encodeAsync({
+          width: DANCE_SIZE,
+          height: DANCE_SIZE,
+          frames: half,
+          order: window.gifEncoder.boomerangOrder(half.length),
+          delayCs: DANCE_DELAY_CS * 2,
+        }, { shouldContinue });
+      }
+      if (!bytes || state.cancelled || bytes.length > DANCE_MAX_BYTES) return null;
+      state.phase = 'ready';
+      danceStatus.textContent = 'Your dance GIF is ready! Your photo is almost done…';
+      return `data:image/gif;base64,${bytesToBase64(bytes)}`;
+    };
+
+    state.gif = film().catch((err) => {
+      console.warn('Dance GIF failed.', err);
+      return null;
+    }).finally(() => {
+      state.resolveFilmed();
+      if (!state.cancelled) state.phase = 'done';
+    });
+    return state;
+  }
+
+  // Draws one GIF frame exactly like the saved photos: the (mirrored) square
+  // camera crop placed in the frame opening, then the frame and watermark.
+  function drawDanceFrame(ctx, placement, frameImage, watermark) {
+    const videoWidth = danceVideo.videoWidth;
+    const videoHeight = danceVideo.videoHeight;
+    if (!videoWidth || !videoHeight) return false;
+    const crop = Math.min(videoWidth, videoHeight);
+    const cropX = (videoWidth - crop) / 2;
+    const cropY = (videoHeight - crop) / 2;
+    const size = DANCE_SIZE * placement.scale;
+    const x = DANCE_SIZE * placement.left;
+    const y = DANCE_SIZE * placement.top;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, DANCE_SIZE, DANCE_SIZE);
+    if (cameraMirrored) {
+      ctx.translate(x + size, y);
+      ctx.scale(-1, 1);
+      ctx.drawImage(danceVideo, cropX, cropY, crop, crop, 0, 0, size, size);
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+    } else {
+      ctx.drawImage(danceVideo, cropX, cropY, crop, crop, x, y, size, size);
+    }
+    if (frameImage) ctx.drawImage(frameImage, 0, 0, DANCE_SIZE, DANCE_SIZE);
+    if (watermark) {
+      const canvas = ctx.canvas;
+      const wmW = Math.round(getWatermarkScale(canvas));
+      const wmH = Math.round(wmW * (watermark.naturalHeight / watermark.naturalWidth));
+      const pad = Math.round(getWatermarkPadding(canvas));
+      ctx.drawImage(watermark, DANCE_SIZE - wmW - pad, DANCE_SIZE - wmH - pad, wmW, wmH);
+    }
+    return true;
+  }
+
+  function bytesToBase64(bytes) {
+    let binary = '';
+    const CHUNK = 0x8000;
+    for (let i = 0; i < bytes.length; i += CHUNK) {
+      binary += String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK));
+    }
+    return window.btoa(binary);
+  }
+
   function showPromptForCapture() {
     promptInput.value = '';
     selectPreset(null);
@@ -1135,6 +1510,7 @@
     setGenerateBusy(true);
     promptError.hidden = true;
     showScreen('loading');
+    const danceRun = startDance();
 
     const { mimeType, base64 } = dataUrlToParts(capturedImageDataUrl);
     const clientRequestId = makeClientRequestId();
@@ -1160,6 +1536,7 @@
           imageSize,
           faceImageBase64: faceReference ? faceReference.base64 : undefined,
           faceMimeType: faceReference ? faceReference.mimeType : undefined,
+          danceGif: Boolean(danceRun),
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -1172,16 +1549,22 @@
       const ready = readyVariants(data);
       if (!ready.length) throw new Error('The AI did not return an image. Please try again.');
 
+      // Never cut a dance short: the photo waits until filming is over.
+      if (danceRun) await danceRun.filmed;
+      if (token !== generationToken) return;
+
       saveReceipt = data.saveReceipt;
       showResult(ready.map((v) => v.url), {
         compare: true,
         ids: ready.map((v) => v.index),
         identity: ready.map((v) => v.identity),
         pending: countPending(data),
+        gif: danceRun && dance === danceRun ? danceRun.gif : null,
       });
       if (!data.done && data.jobToken) followVariantJob(data.jobToken, data.version, variantFollowToken);
     } catch (err) {
       if (token !== generationToken) return;
+      stopDance();
       fatalErrorText.textContent = err.message || 'Something went wrong. Please try again.';
       showScreen('error');
     } finally {
@@ -1210,7 +1593,7 @@
         const res = await fetch('/api/generate/status', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'X-Session-Code': currentSessionCode || '' },
-          body: JSON.stringify({ jobToken, version, have: resultVariantIds, sessionCode: currentSessionCode }),
+          body: JSON.stringify({ jobToken, version, have: resultVariantIds.filter(Number.isInteger), sessionCode: currentSessionCode }),
         });
         const data = await res.json().catch(() => ({}));
         if (followToken !== variantFollowToken) return;
@@ -1243,9 +1626,13 @@
     readyVariants(data)
       .filter((v) => !resultVariantIds.includes(v.index))
       .forEach((v) => {
-        resultVariants.push(v.url);
-        resultVariantIds.push(v.index);
-        resultVariantIdentity.push(v.identity);
+        // AI photos go before the dance GIF, which always stays last.
+        const gifAt = resultVariantIds.indexOf(GIF_ID);
+        const at = gifAt === -1 ? resultVariants.length : gifAt;
+        resultVariants.splice(at, 0, v.url);
+        resultVariantIds.splice(at, 0, v.index);
+        resultVariantIdentity.splice(at, 0, v.identity);
+        if (at <= selectedVariantIndex) selectedVariantIndex += 1;
       });
     pendingVariantCount = countPending(data);
     refreshResultChrome();
@@ -1260,14 +1647,18 @@
   let revealFrame = null;
   let compareDragging = false;
 
-  function showResult(images, { compare, ids = [], identity = [], pending = 0 }) {
+  const GIF_ID = 'gif';
+  const isGifVariant = (i) => resultVariantIds[i] === GIF_ID;
+
+  function showResult(images, { compare, ids = [], identity = [], pending = 0, gif = null }) {
     variantFollowToken += 1;
     resultVariants = images;
     resultVariantIds = images.map((_, i) => (Number.isInteger(ids[i]) ? ids[i] : i));
     resultVariantIdentity = images.map((_, i) => identity[i] || 'off');
     pendingVariantCount = pending;
-    savedVariantUrls = [];
-    savedVariantErrors = [];
+    gifPending = Boolean(gif);
+    savedVariantUrls = {};
+    savedVariantErrors = {};
     btnSave.disabled = false;
     compareEnabled = compare;
     selectedVariantIndex = 0;
@@ -1275,16 +1666,31 @@
 
     showScreen('result');
     selectVariant(0, { animate: true });
+
+    if (gif) {
+      const followToken = variantFollowToken;
+      gif.then((url) => {
+        if (followToken !== variantFollowToken) return;
+        gifPending = false;
+        if (url) {
+          resultVariants.push(url);
+          resultVariantIds.push(GIF_ID);
+          resultVariantIdentity.push('off');
+        }
+        refreshResultChrome();
+      });
+    }
   }
 
   // Re-renders everything around the photo that depends on how many variants
   // there are and their identity verdicts; never touches the selected photo.
   function refreshResultChrome() {
     renderVariantPicker();
-    const hasVariants = resultVariants.length + pendingVariantCount > 1;
+    const hasVariants = resultVariants.length + pendingVariantCount + (gifPending ? 1 : 0) > 1;
+    const hasGif = gifPending || resultVariantIds.includes(GIF_ID);
     resultExtras.hidden = !(hasVariants || compareEnabled);
     resultExtrasHint.textContent = hasVariants
-      ? 'Pick your favourite \u2014 drag across the photo to compare with your original'
+      ? `Pick your favourite${hasGif ? ' (or your dance GIF)' : ''} \u2014 drag across the photo to compare with your original`
       : 'Drag across the photo to compare with your original';
     screens.result.classList.toggle('has-extras', !resultExtras.hidden);
     screens.result.classList.toggle('has-variants', hasVariants);
@@ -1299,19 +1705,25 @@
 
   function renderVariantPicker() {
     variantPicker.innerHTML = '';
-    const total = resultVariants.length + pendingVariantCount;
+    const total = resultVariants.length + pendingVariantCount + (gifPending ? 1 : 0);
     variantPicker.hidden = total < 2;
     if (variantPicker.hidden) return;
+    let photoNumber = 0;
     resultVariants.forEach((src, i) => {
       const option = document.createElement('button');
       option.type = 'button';
       option.className = 'variant-option';
       option.setAttribute('role', 'radio');
+      const isGif = isGifVariant(i);
+      if (!isGif) photoNumber += 1;
       const flagged = resultVariantIdentity[i] === 'warn';
       option.classList.toggle('is-flagged', flagged);
+      option.classList.toggle('is-gif', isGif);
       option.classList.toggle('is-selected', i === selectedVariantIndex);
       option.setAttribute('aria-checked', i === selectedVariantIndex ? 'true' : 'false');
-      option.setAttribute('aria-label', flagged ? `Option ${i + 1} (may not look like you)` : `Option ${i + 1}`);
+      option.setAttribute('aria-label', isGif
+        ? 'Your dance GIF'
+        : flagged ? `Option ${photoNumber} (may not look like you)` : `Option ${photoNumber}`);
       const img = document.createElement('img');
       img.src = src;
       img.alt = '';
@@ -1323,22 +1735,38 @@
         badge.textContent = '!';
         option.appendChild(badge);
       }
+      if (isGif) {
+        const badge = document.createElement('span');
+        badge.className = 'variant-gif';
+        badge.setAttribute('aria-hidden', 'true');
+        badge.textContent = 'GIF';
+        option.appendChild(badge);
+      }
       option.addEventListener('click', () => {
         if (i !== selectedVariantIndex) selectVariant(i, { animate: false });
       });
       variantPicker.appendChild(option);
     });
-    for (let p = 0; p < pendingVariantCount; p += 1) {
-      const placeholder = document.createElement('span');
-      placeholder.className = 'variant-option is-pending';
-      placeholder.setAttribute('role', 'img');
-      placeholder.setAttribute('aria-label', 'Another option is on its way');
+    const placeholder = (label, text) => {
+      const el = document.createElement('span');
+      el.className = 'variant-option is-pending';
+      el.setAttribute('role', 'img');
+      el.setAttribute('aria-label', label);
       const spinner = document.createElement('span');
       spinner.className = 'variant-spinner';
       spinner.setAttribute('aria-hidden', 'true');
-      placeholder.appendChild(spinner);
-      variantPicker.appendChild(placeholder);
-    }
+      el.appendChild(spinner);
+      if (text) {
+        const badge = document.createElement('span');
+        badge.className = 'variant-gif';
+        badge.setAttribute('aria-hidden', 'true');
+        badge.textContent = text;
+        el.appendChild(badge);
+      }
+      variantPicker.appendChild(el);
+    };
+    for (let p = 0; p < pendingVariantCount; p += 1) placeholder('Another option is on its way');
+    if (gifPending) placeholder('Your dance GIF is on its way', 'GIF');
   }
 
   function selectVariant(i, { animate }) {
@@ -1346,15 +1774,18 @@
     resultImageDataUrl = resultVariants[i];
     composedResultImage = null;
     resultPhoto.src = resultImageDataUrl;
+    // The GIF already has the frame and watermark baked in.
+    resultStage.classList.toggle('is-gif', isGifVariant(i));
     updateIdentityNotice();
-    saveError.textContent = savedVariantErrors[i] || '';
-    saveError.hidden = !savedVariantErrors[i];
+    const saveMessage = savedVariantErrors[resultVariantIds[i]] || '';
+    saveError.textContent = saveMessage;
+    saveError.hidden = !saveMessage;
     variantPicker.querySelectorAll('button.variant-option').forEach((option, j) => {
       option.classList.toggle('is-selected', j === i);
       option.setAttribute('aria-checked', j === i ? 'true' : 'false');
     });
     setupCompare(animate);
-    prewarmComposedResultImage();
+    if (!isGifVariant(i)) prewarmComposedResultImage();
   }
 
   // --compare is how much of the original (from the left edge) is showing.
@@ -1364,7 +1795,7 @@
 
   function setupCompare(animate) {
     cancelAnimationFrame(revealFrame);
-    if (!compareEnabled || !capturedImageDataUrl) {
+    if (!compareEnabled || !capturedImageDataUrl || isGifVariant(selectedVariantIndex)) {
       resultBefore.hidden = true;
       compareHandle.hidden = true;
       resultStage.classList.remove('can-compare');
@@ -1589,10 +2020,13 @@
     resultVariantIds = [];
     resultVariantIdentity = [];
     pendingVariantCount = 0;
+    gifPending = false;
+    stopDance();
+    resultStage.classList.remove('is-gif');
     variantFollowToken += 1;
     resultIdentityChecking.hidden = true;
-    savedVariantUrls = [];
-    savedVariantErrors = [];
+    savedVariantUrls = {};
+    savedVariantErrors = {};
     selectedVariantIndex = 0;
     btnSave.disabled = false;
     setGenerateBusy(false);
@@ -1630,6 +2064,7 @@
   // instead of forcing a full retake.
   function backToPromptScreen() {
     variantFollowToken += 1;
+    stopDance();
     setGenerateBusy(false);
     promptError.hidden = true;
     capturedPhoto.src = capturedImageDataUrl || '';
@@ -1641,24 +2076,26 @@
     saveError.hidden = true;
     saveError.textContent = '';
 
-    const variantIndex = selectedVariantIndex;
+    const variantId = resultVariantIds[selectedVariantIndex];
+    const isGif = variantId === GIF_ID;
     const savedUrls = savedVariantUrls;
-    savedVariantErrors[variantIndex] = '';
+    savedVariantErrors[variantId] = '';
     // Capture the selection before composing or sending: the attendee can
     // switch variants, generate a new result, or leave while a save is pending.
     const imageDataUrl = resultImageDataUrl;
     const sessionCode = currentSessionCode;
     const receipt = saveReceipt;
     const isCurrentResult = () => savedVariantUrls === savedUrls && currentSessionCode === sessionCode;
-    const isSelectedResult = () => isCurrentResult() && selectedVariantIndex === variantIndex
+    const isSelectedResult = () => isCurrentResult() && resultVariantIds[selectedVariantIndex] === variantId
       && screens.result.classList.contains('active');
     btnSave.disabled = true;
     try {
-      if (savedUrls[variantIndex]) {
-        showSaveModal(savedUrls[variantIndex]);
+      if (savedUrls[variantId]) {
+        showSaveModal(savedUrls[variantId]);
         return;
       }
-      const composed = (await getComposedResultImage()) || imageDataUrl;
+      // The dance GIF is saved as-is: its frame and watermark are baked in.
+      const composed = isGif ? imageDataUrl : (await getComposedResultImage()) || imageDataUrl;
       if (!isCurrentResult()) return;
       const { mimeType, base64 } = dataUrlToParts(composed);
       const res = await fetch('/api/photos', {
@@ -1674,12 +2111,12 @@
       if (!res.ok || typeof data.url !== 'string' || !data.url) {
         throw new Error(data.error || 'Could not save photo.');
       }
-      savedUrls[variantIndex] = data.url;
+      savedUrls[variantId] = data.url;
       if (isSelectedResult()) showSaveModal(data.url);
     } catch (err) {
       if (isCurrentResult()) {
         const message = err.message || 'Could not save photo. Please try again.';
-        savedVariantErrors[variantIndex] = message;
+        savedVariantErrors[variantId] = message;
         if (isSelectedResult()) {
           saveError.textContent = message;
           saveError.hidden = false;
@@ -1835,10 +2272,21 @@
     btnAdminFullscreen.textContent = shell && shell.isFullscreen() ? 'Exit fullscreen' : 'Enter fullscreen';
     btnAdminSound.textContent = `Sound: ${muted ? 'off' : 'on'}`;
     btnAdminMirror.textContent = `Mirror camera: ${cameraMirrored ? 'on' : 'off'}`;
+    btnAdminDance.textContent = `Dance GIF: ${danceGifEnabled ? 'on' : 'off'}`;
+  }
+
+  // Shows settings that changed underneath the open menu (another kiosk).
+  function syncAdminFields() {
+    updateAdminMenu();
+    adminIdentity.value = identityLevel;
+    adminImageSize.value = imageSize;
+    renderCameraOptions();
   }
 
   let adminCameras = [];
   let cameraListToken = 0;
+  // Option value for a shared camera (known by label only) that this iPad doesn't have.
+  const SAVED_CAMERA_VALUE = '__saved__';
 
   function renderCameraOptions() {
     const option = (value, text) => {
@@ -1851,8 +2299,8 @@
     option('', 'Auto (front camera)');
     adminCameras.forEach((camera) => option(camera.deviceId, camera.label));
     const match = cameraSelect.resolveSelection(cameraChoice, adminCameras);
-    if (cameraChoice && !match) option(cameraChoice.deviceId, `${cameraChoice.label || 'Saved camera'} (not connected)`);
-    adminCamera.value = match ? match.deviceId : cameraChoice ? cameraChoice.deviceId : '';
+    if (cameraChoice && !match) option(cameraChoice.deviceId || SAVED_CAMERA_VALUE, `${cameraChoice.label || 'Saved camera'} (not connected)`);
+    adminCamera.value = match ? match.deviceId : cameraChoice ? cameraChoice.deviceId || SAVED_CAMERA_VALUE : '';
     if (cameraFellBack) adminCameraMessage.textContent = 'Selected camera could not be opened — using the front camera.';
     else if (!adminCameras.length) adminCameraMessage.textContent = 'No cameras found.';
   }
@@ -1881,43 +2329,49 @@
   }
 
   adminCamera.addEventListener('change', () => {
+    if (adminCamera.value === SAVED_CAMERA_VALUE) return;
     const camera = adminCameras.find((c) => c.deviceId === adminCamera.value);
     if (!adminCamera.value) saveCameraChoice(null);
     else if (camera) saveCameraChoice(camera);
+    else return;
     cameraFellBack = false;
-    adminCameraMessage.textContent = 'Camera saved.';
     restartCamera();
+    pushSharedSettings({ camera: camera ? { label: camera.label } : null }, adminCameraMessage, 'Camera saved.');
   });
 
   btnAdminMirror.addEventListener('click', () => {
     cameraMirrored = !cameraMirrored;
-    writeSetting(STORAGE_KEYS.mirror, cameraMirrored ? null : '0');
     applyCameraMirror();
     updateAdminMenu();
+    pushSharedSettings({ mirror: cameraMirrored }, adminCameraMessage, `Mirroring turned ${cameraMirrored ? 'on' : 'off'}.`);
   });
 
   adminIdentity.addEventListener('change', () => {
     identityLevel = faceCrop.parseLevel(adminIdentity.value);
-    writeSetting(STORAGE_KEYS.identity, identityLevel === faceCrop.DEFAULT_LEVEL ? null : identityLevel);
     adminIdentity.value = identityLevel;
-    adminIdentityMessage.textContent = identityLevel === 'off'
+    pushSharedSettings({ identityCheck: identityLevel }, adminIdentityMessage, identityLevel === 'off'
       ? 'Face identity check turned off.'
-      : 'Face identity check saved. Applies from the next photo.';
+      : 'Face identity check saved. Applies from the next photo.');
   });
 
   adminImageSize.addEventListener('change', () => {
     imageSize = parseImageSize(adminImageSize.value);
-    writeSetting(STORAGE_KEYS.imageSize, imageSize === DEFAULT_IMAGE_SIZE ? null : imageSize);
     adminImageSize.value = imageSize;
-    adminImageSizeMessage.textContent = 'Photo quality saved. Applies from the next photo.';
+    pushSharedSettings({ imageSize }, adminImageSizeMessage, 'Photo quality saved. Applies from the next photo.');
+  });
+
+  btnAdminDance.addEventListener('click', () => {
+    danceGifEnabled = !danceGifEnabled;
+    updateAdminMenu();
+    pushSharedSettings({ danceGif: danceGifEnabled }, adminDanceMessage, `Dance GIF turned ${danceGifEnabled ? 'on' : 'off'}.`);
   });
 
   if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
     navigator.mediaDevices.addEventListener('devicechange', () => {
       if (!adminModal.hidden) refreshCameraList(false);
       // The chosen camera (e.g. a capture card) came back: switch to it, but
-      // never mid-countdown.
-      if (cameraFellBack && !countdownTimer) restartCamera();
+      // never mid-countdown or mid-dance.
+      if (cameraFellBack) restartCameraWhenIdle();
     });
   }
 
@@ -1929,6 +2383,9 @@
     adminIdentityMessage.textContent = '';
     adminImageSize.value = imageSize;
     adminImageSizeMessage.textContent = '';
+    adminDanceMessage.textContent = '';
+    // Another kiosk may have changed the shared settings.
+    refreshSharedSettings();
     // Live framing preview from the selected camera; opening it also unlocks
     // the camera names Safari hides until a stream is open.
     adminPreviewWanted = true;
@@ -2054,12 +2511,12 @@
   });
   btnAdminSound.addEventListener('click', () => {
     muted = !muted;
-    writeSetting(STORAGE_KEYS.muted, muted ? '1' : null);
     if (!muted) {
       unlockAudio();
       playBeep();
     }
     updateAdminMenu();
+    pushSharedSettings({ muted }, null, '');
   });
   btnAdminClose.addEventListener('click', closeOperatorDialogs);
 
