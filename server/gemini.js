@@ -168,12 +168,23 @@ const SYSTEM_INSTRUCTION =
   'apparent age — e.g. adding or removing wrinkles, laugh lines and under-eye bags, greying or ' +
   'darkening hair, slightly changing skin texture — so the result looks like the SAME person ' +
   'older or younger, as if it were a real photo of them at that age. Never make anyone look ' +
-  'like a child. Without such a request, do not beautify or age the face at all. Another ' +
-  'exception is an explicitly requested illustrated art style (cartoon, anime, comic, 3D ' +
-  'animated, painting, sketch, clay, etc.): then the face may be redrawn in that art style, but ' +
-  'it must remain an unmistakable likeness of the same person — same face shape, eye shape, ' +
-  'nose, mouth, eyebrows, skin tone, facial hair, glasses and hairline — so that anyone who ' +
-  'knows them would instantly recognise them. ' +
+  'like a child. Without such a request, do not beautify or age the face at all. ' +
+  'PHOTOREALISM RULE (also highest priority, can never be waived): the output is ALWAYS a ' +
+  'realistic, high-quality photograph of real humans with natural skin texture, real fabrics ' +
+  'and real lighting — never an illustration, drawing, cartoon, anime/manga art, comic-book art, ' +
+  'painting, sketch, 3D render, clay or toy figure, and never with outlines, cel shading, flat ' +
+  'colours or exaggerated proportions. When the request names an art style, genre or medium ' +
+  '(anime, cartoon, comic, superhero, Pixar/Disney, painting, Renaissance, video game, Lego, ' +
+  'etc.), interpret it as a live-action, real-life version of that look, like a professional ' +
+  'cosplay photoshoot: add only the style\'s ELEMENTS — hairstyle and hair colour, costume and ' +
+  'outfit, light makeup (e.g. anime-style eye makeup or sparkle), accessories, props, capes, ' +
+  'glowing auras or energy effects, set/background, colour grading and lighting — on top of ' +
+  'the unchanged photographed person. Eyes stay human eyes of their real shape and size. ' +
+  'COSTUME ORIGINALITY: when the request names a specific franchise or character (e.g. a ' +
+  'Marvel, DC, Disney or anime character), dress the person in an ORIGINAL costume that is ' +
+  'only inspired by that character\'s colour scheme and general motifs. Do not reproduce the ' +
+  'exact copyrighted costume design, logos, emblems, insignia or official artwork, and do not ' +
+  'add the character itself to the image. ' +
   'FACE VISIBILITY RULE (also highest priority): every face must be fully visible and clearly ' +
   'distinguishable — eyes, nose, mouth and jawline uncovered and unobstructed. Nothing may cover ' +
   'or obscure any part of a face: no masks, closed helmets, visors, face shields, balaclavas, ' +
@@ -248,14 +259,20 @@ const FACE_REFERENCE_REMINDER =
   'face must match it feature for feature — eyes, eyebrows, nose, lips, jaw, skin texture and ' +
   'any moles, freckles or marks.';
 
-// Used instead of FACE_LOCK_REMINDER when the request asks for an
-// illustrated art style, where redrawing the face is expected.
-const STYLIZED_FACE_REMINDER =
-  'Reminder about the attached photo: you may render the whole image, including faces, in the ' +
-  'requested art style, but each face must remain an unmistakable likeness of the person in ' +
-  'the attached photo — keep their face shape, eye shape and spacing, nose, mouth, eyebrows, ' +
-  'skin tone, facial hair, glasses and hairline. Do not swap in a generic or idealised ' +
-  'character face. Every face must stay fully uncovered and clearly visible.';
+// Added when the request names an art style (anime, comic, cartoon,
+// painting…): the model otherwise tends to redraw the whole photo in it.
+const PHOTOREAL_STYLE_REMINDER =
+  'The request names an art style or genre: do NOT redraw the photo as an illustration, ' +
+  'cartoon, anime or painting. Keep it a real photograph of these real people and apply the ' +
+  'style only through hair, costume, makeup, accessories, effects, background and lighting, ' +
+  'like a live-action cosplay photoshoot.';
+
+// Added on the single retry after the model refused because the result
+// resembled third-party (copyrighted) content.
+const ORIGINAL_COSTUME_REMINDER =
+  'Important: the previous attempt was refused because it reproduced a copyrighted character ' +
+  'design. Use only original costume designs loosely inspired by the colours of any named ' +
+  'character — no logos, emblems or recognisable official costume details.';
 
 const FACE_COVERING_REMINDER =
   'The requested costume/character normally covers the face: show it with the helmet open or ' +
@@ -265,10 +282,25 @@ const FACE_COVERING_REMINDER =
 
 function buildFaceReminder(prompt, hasFaceReference) {
   const { stylized, faceCovering } = analyzePrompt(prompt);
-  const parts = [stylized ? STYLIZED_FACE_REMINDER : FACE_LOCK_REMINDER];
+  const parts = [FACE_LOCK_REMINDER];
   if (hasFaceReference) parts.push(FACE_REFERENCE_REMINDER);
+  if (stylized) parts.push(PHOTOREAL_STYLE_REMINDER);
   if (faceCovering) parts.push(FACE_COVERING_REMINDER);
   return parts.join(' ');
+}
+
+// Only enum-like values are logged; anything else could echo request data.
+function logSafeReason(value) {
+  return /^[A-Z_]{1,40}$/.test(String(value)) ? String(value) : 'other';
+}
+
+// Vertex finish reasons/messages meaning "looked like someone else's IP".
+function isThirdPartyContentBlock(candidate) {
+  if (!candidate) return false;
+  const reason = String(candidate.finishReason || '');
+  const message = String(candidate.finishMessage || '');
+  return reason === 'RECITATION' || reason === 'IMAGE_RECITATION' ||
+    (reason === 'IMAGE_PROHIBITED_CONTENT' && /third-party/i.test(message));
 }
 
 // Explicit safety thresholds as defense-in-depth on top of Gemini's defaults.
@@ -399,7 +431,7 @@ async function detectFace({ imageBase64, mimeType, requestId }) {
  * Scores (0-10) how clearly the edited image still shows the same person as
  * the original. Used to drop or flag variants whose face drifted.
  */
-async function verifyIdentity({ original, result, faceReference, stylized, requestId }) {
+async function verifyIdentity({ original, result, faceReference, requestId }) {
   const rid = safeRequestId(requestId);
   const parts = [
     { text: 'Image A — original photo of a real person:' },
@@ -419,8 +451,7 @@ async function verifyIdentity({ original, result, faceReference, stylized, reque
         'person in Image A instantly recognise the main person in Image B as the SAME individual? Judge ' +
         'only permanent identity: face shape, jawline, chin, cheekbones, eye shape and spacing, eyebrows, ' +
         'nose, mouth and lips, ears, skin tone, apparent ethnicity and distinctive marks. Ignore requested ' +
-        'changes to hairstyle, hair colour, facial hair, makeup, clothing, accessories, background, lighting' +
-        (stylized ? ', and the illustrated art style (judge whether it is a clear likeness)' : '') +
+        'changes to hairstyle, hair colour, facial hair, makeup, clothing, accessories, background and lighting' +
         '. Score 0-10: 10 = unmistakably the same person; 7 = same person with small differences; ' +
         '5 = resembles them but could be someone else; 2 = a different person; 0 = no visible face. ' +
         'Return {"score": <integer>}.',
@@ -437,7 +468,20 @@ async function verifyIdentity({ original, result, faceReference, stylized, reque
   return Math.max(0, Math.min(10, Math.round(score)));
 }
 
-async function generateImage({ imageBase64, mimeType, prompt, requestId, faceReference, imageSize }) {
+async function generateImage(input) {
+  try {
+    return await generateImageOnce(input, '');
+  } catch (err) {
+    if (!err.thirdPartyContent) throw err;
+    // Usually a named character (e.g. "Iron Man") rendered too close to the
+    // official design. One retry asking for an original costume normally
+    // succeeds; a second refusal is reported to the attendee.
+    console.error(`[${safeRequestId(input.requestId)}] generate:retry-original-costume`);
+    return generateImageOnce(input, ORIGINAL_COSTUME_REMINDER);
+  }
+}
+
+async function generateImageOnce({ imageBase64, mimeType, prompt, requestId, faceReference, imageSize }, extraReminder) {
   const rid = safeRequestId(requestId);
   const start = Date.now();
   const provider = resolveProvider();
@@ -489,7 +533,7 @@ async function generateImage({ imageBase64, mimeType, prompt, requestId, faceRef
               { inlineData: { mimeType: faceReference.mimeType, data: faceReference.imageBase64 } },
             ]
             : []),
-          { text: buildFaceReminder(prompt, Boolean(faceReference)) },
+          { text: [buildFaceReminder(prompt, Boolean(faceReference)), extraReminder].filter(Boolean).join(' ') },
         ],
       },
     ],
@@ -597,6 +641,7 @@ async function generateImage({ imageBase64, mimeType, prompt, requestId, faceRef
   // The prompt or the input image itself may be blocked before any candidate
   // is produced (e.g. promptFeedback.blockReason === 'SAFETY').
   if (data && data.promptFeedback && data.promptFeedback.blockReason) {
+    console.error(`[${rid}] ${provider}:blocked reason=${logSafeReason(data.promptFeedback.blockReason)}`);
     const err = new Error(`Image service blocked request.`);
     err.statusCode = 400;
     err.publicMessage = 'This request was blocked by the content safety system. Please try a different description.';
@@ -610,9 +655,16 @@ async function generateImage({ imageBase64, mimeType, prompt, requestId, faceRef
   if (!imagePart) {
     // A candidate finishing with reason SAFETY/PROHIBITED_CONTENT etc. also means no image.
     if (candidate && candidate.finishReason && candidate.finishReason !== 'STOP') {
+      console.error(`[${rid}] ${provider}:no-image finishReason=${logSafeReason(candidate.finishReason)}`);
       const err = new Error('Image service finished without an image.');
       err.statusCode = 400;
-      err.publicMessage = 'This request was blocked by the content safety system. Please try a different description.';
+      if (isThirdPartyContentBlock(candidate)) {
+        err.thirdPartyContent = true;
+        err.publicMessage =
+          'The AI can\'t copy famous characters exactly. Try describing the costume instead, e.g. "red and gold armour suit".';
+      } else {
+        err.publicMessage = 'This request was blocked by the content safety system. Please try a different description.';
+      }
       throw err;
     }
     const err = new Error('Image service returned no image.');

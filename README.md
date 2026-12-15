@@ -601,8 +601,14 @@ bypassed by tampering with the browser):
   knights, masks, goggles…) are drawn with the helmet open/removed, visor up
   or mask pulled off. Prompts that mention such costumes get an extra
   reminder next to the photo (`analyzePrompt()` → `buildFaceReminder()`).
-  Only illustrated styles (cartoon, anime, comic, painting…) may redraw the
-  face, and it must stay a recognisable likeness.
+- **Always photorealistic:** the result is always a real-looking photo. Art
+  styles and genres (anime, comic, cartoon, painting, superhero…) are applied
+  like a live-action cosplay shoot — hair, costume, makeup, props, auras and
+  background — never by redrawing the photo as an illustration. Named
+  characters (Iron Man, Black Widow…) become original costumes inspired by
+  them. If the model still refuses because the result looks like copyrighted
+  content, the variant is retried once with a stricter "original costume"
+  note; a second refusal shows a "describe the costume instead" hint.
 - **Image validation:** only `image/jpeg`, `image/png`, `image/webp` are
   accepted; base64 is checked for validity and capped at 10MB decoded.
 - **Structural separation from the model:** the user's prompt is sent to

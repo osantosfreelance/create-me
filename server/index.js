@@ -21,7 +21,7 @@ const https = require('https');
 const helmet = require('helmet');
 const rateLimit = require('express-rate-limit');
 const { generateImage, detectFace, verifyIdentity, isConfigured, parseImageSize } = require('./gemini');
-const { validatePrompt, validateImage, analyzePrompt } = require('./guardrails');
+const { validatePrompt, validateImage } = require('./guardrails');
 const { IDENTITY_LEVELS, resolveIdentityLevel } = require('./identity');
 const { createJobStore } = require('./variant-jobs');
 const storage = require('./storage');
@@ -366,7 +366,6 @@ app.post('/api/generate', generateLimiter, sessionCodeMiddleware, async (req, re
     // failed variant (e.g. a safety block on just that sample) shouldn't cost
     // the attendee the other, so only fail if all of them do.
     const minScore = IDENTITY_LEVELS[identityLevel];
-    const { stylized } = analyzePrompt(promptCheck.prompt);
     const original = { imageBase64, mimeType: mimeType.toLowerCase() };
     const job = variantJobs.create({ sessionCode, count: VARIANT_COUNT, minScore });
     const runVariant = async (i) => {
@@ -390,7 +389,7 @@ app.post('/api/generate', generateLimiter, sessionCodeMiddleware, async (req, re
       if (minScore === null) return;
       let score = null;
       try {
-        score = await verifyIdentity({ original, result: image, faceReference, stylized, requestId: variantId });
+        score = await verifyIdentity({ original, result: image, faceReference, requestId: variantId });
         console.log(`[${variantId}] identity:score=${score} min=${minScore} ms=${Date.now() - opStart}`);
       } catch (err) {
         console.warn(`[${variantId}] identity:check-failed`, err.message);

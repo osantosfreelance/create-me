@@ -3,13 +3,13 @@
     "attractShowsRecentPhotos": true,
     "samples": [],
     "presets": [
-      { "id": "superhero", "label": "Superhero", "emoji": "🦸", "prompt": "Turn me into a comic-book superhero with a bold costume (no mask, face fully visible) and a dramatic city skyline behind me" },
-      { "id": "anime", "label": "Anime", "emoji": "🌸", "prompt": "Restyle the photo as a colourful anime illustration with a cherry-blossom background" },
-      { "id": "renaissance", "label": "Renaissance", "emoji": "🖼️", "prompt": "Make it look like a Renaissance oil painting with rich classical clothing and soft painterly light" },
+      { "id": "superhero", "label": "Superhero", "emoji": "🦸", "prompt": "Make me a live-action movie superhero: a realistic textured hero suit, a flowing cape and a glowing energy aura around me, with a dramatic city skyline at dusk behind me (no mask, face fully visible)" },
+      { "id": "anime", "label": "Anime", "emoji": "🌸", "prompt": "Real-life anime cosplay: a vivid anime-style hairstyle and hair colour, an anime-inspired outfit, subtle sparkly anime-style eye makeup and a cherry-blossom background" },
+      { "id": "renaissance", "label": "Renaissance", "emoji": "🖼️", "prompt": "A Renaissance portrait photoshoot: rich classical clothing and jewellery, warm soft window light and an ornate palace interior behind me" },
       { "id": "astronaut", "label": "Astronaut", "emoji": "🚀", "prompt": "Dress me in a sleek astronaut suit with the helmet off and held under my arm, floating in space with Earth in the background" },
       { "id": "steampunk", "label": "Steampunk", "emoji": "⚙️", "prompt": "Give me a steampunk outfit with brass goggles pushed up on my forehead and a Victorian workshop background" },
       { "id": "neon", "label": "Neon city", "emoji": "🌃", "prompt": "Put me in a rainy cyberpunk street at night lit by pink and blue neon signs" },
-      { "id": "cartoon", "label": "3D cartoon", "emoji": "🎬", "prompt": "Restyle the photo as a friendly 3D animated movie still with soft studio lighting" },
+      { "id": "cartoon", "label": "Animated movie", "emoji": "🎬", "prompt": "Live-action remake of a 3D animated family movie: a colourful whimsical costume, playful props and a bright storybook set with soft studio lighting" },
       { "id": "viking", "label": "Viking", "emoji": "🛡️", "prompt": "Dress me as a Viking warrior with a fur cloak and a misty fjord background" },
       { "id": "throwback-80s-90s", "label": "80s & 90s", "emoji": "🪩", "prompt": "Restyle me with an unmistakable 1980s or 1990s look: era-appropriate outfit, hairstyle and accessories, with a retro neon or nostalgic pop-culture-inspired background" }
     ],

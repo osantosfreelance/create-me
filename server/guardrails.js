@@ -90,9 +90,9 @@ const FACE_COVERING_PATTERN = new RegExp(
   'i'
 );
 
-// Art styles in which the face is allowed to be redrawn (but must stay a
-// recognisable likeness). Everything else is treated as photographic and
-// the face must be kept exactly as photographed.
+// Art styles/genres. The output always stays a photograph; prompts naming one
+// get an extra reminder to apply the style only through costume, hair,
+// makeup, effects and background rather than redrawing the photo.
 const STYLIZED_PATTERN = new RegExp(
   '\\b(' +
     [

@@ -220,6 +220,46 @@ function jsonAnswer(obj) {
   return response(200, { candidates: [{ content: { parts: [{ text: JSON.stringify(obj) }] } }] });
 }
 
+test('third-party content refusal retries once with an original-costume note', async () => {
+  reset();
+  process.env.VERTEX_PROJECT_ID = 'vertex-project';
+  const refusal = { candidates: [{ finishReason: 'IMAGE_PROHIBITED_CONTENT', finishMessage: 'Unable to show the generated image due to interests of third-party content providers.' }] };
+  const originalError = console.error;
+  console.error = () => {};
+  try {
+    const bodies = [];
+    global.fetch = async (url, options) => { bodies.push(JSON.parse(options.body)); return response(200, bodies.length === 1 ? refusal : image); };
+    assert.deepEqual(await generateImage(input), { imageBase64: 'result', mimeType: 'image/png' });
+    assert.equal(bodies.length, 2);
+    assert.doesNotMatch(bodies[0].contents[0].parts.at(-1).text, /original costume/);
+    assert.match(bodies[1].contents[0].parts.at(-1).text, /original costume/);
+
+    let calls = 0;
+    global.fetch = async () => { calls += 1; return response(200, refusal); };
+    await assert.rejects(generateImage(input), (err) => err.statusCode === 400 && /famous characters/.test(err.publicMessage));
+    assert.equal(calls, 2);
+
+    calls = 0;
+    global.fetch = async () => { calls += 1; return response(200, { candidates: [{ finishReason: 'IMAGE_PROHIBITED_CONTENT', finishMessage: 'other' }] }); };
+    await assert.rejects(generateImage(input), /without an image/);
+    assert.equal(calls, 1);
+  } finally {
+    console.error = originalError;
+  }
+});
+
+test('art-style prompts get the photorealism reminder', async () => {
+  reset();
+  process.env.VERTEX_PROJECT_ID = 'vertex-project';
+  let body;
+  global.fetch = async (url, options) => { body = JSON.parse(options.body); return response(200, image); };
+  await generateImage({ ...input, prompt: 'anime style' });
+  assert.match(body.contents[0].parts.at(-1).text, /real photograph/);
+  await generateImage(input);
+  assert.doesNotMatch(body.contents[0].parts.at(-1).text, /art style/);
+  assert.match(body.systemInstruction.parts[0].text, /PHOTOREALISM RULE/);
+});
+
 test('detectFace normalises the box and rejects unusable answers', async () => {
   reset();
   process.env.VERTEX_PROJECT_ID = 'vertex-project';
@@ -240,7 +280,7 @@ test('detectFace normalises the box and rejects unusable answers', async () => {
 test('verifyIdentity clamps the score and throws on bad answers', async () => {
   reset();
   process.env.VERTEX_PROJECT_ID = 'vertex-project';
-  const args = { original: input, result: { imageBase64: 'out', mimeType: 'image/png' }, stylized: false };
+  const args = { original: input, result: { imageBase64: 'out', mimeType: 'image/png' } };
   global.fetch = async () => jsonAnswer({ score: 7 });
   assert.equal(await verifyIdentity(args), 7);
   global.fetch = async () => jsonAnswer({ score: 42 });
