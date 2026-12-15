@@ -97,7 +97,7 @@ touch laptop:
    **Photo quality** (2K ~20s / 1K ~15s), **Dance GIF on/off**,
    **Enter/Exit fullscreen**, and **Sound on/off**.
    Camera (matched by name), mirror, identity check, photo quality, dance GIF
-   and sound are **shared by every kiosk using the same session code**: they are
+   (on/off and countdown) and sound are **shared by every kiosk using the same session code**: they are
    stored on the server, loaded whenever the kiosk starts, wakes from the
    attract screen or opens the menu, and pushed live to the other kiosks over
    the WebSocket. If the server can't be reached, the change applies to that
@@ -120,14 +120,18 @@ touch laptop:
   reappears. USB cameras in Safari need iPadOS 17+; on the camera, enable a
   clean HDMI output so on-screen info does not end up in photos.
 - **Dance GIF while waiting (operator setting, default on).** While the AI
-  generates, the loading screen shows the live camera in the photo frame with
-  "show us your moves!", a 3-2-1 countdown and a 5-second recording (10 fps,
-  480 px). The clip is encoded on the iPad into a boomerang GIF (forward then
-  backward, at real-time speed) and offered as a third option next to the AI
-  photos. It saves like a photo (one GIF per generation, checked server-side
-  to be a real GIF under 9 MB) and shows in the portal and wall mode. It is
-  skipped when no prompt is used, and turning it off removes the ~8 s
-  countdown + recording before the result.
+  generates, the loading screen switches to a clearly labelled **bonus dance
+  video** ("Your photo is taken", "Bonus: DANCE VIDEO", "not another photo"),
+  so nobody thinks the kiosk went back to the photo camera. A "Dance video
+  starts in N" countdown (3, 5 or 10 s, operator setting) is followed by a
+  5-second recording (10 fps, 480 px) with a red pulsing border, a
+  "REC · DANCE VIDEO" badge and a progress bar. The clip is encoded on the
+  iPad into an Instagram-style boomerang GIF: played 2.5x faster, ~2 s forward
+  then ~2 s backward, looping. It is offered as a third option next to the AI
+  photos, saves like a photo (one GIF per generation, checked server-side to
+  be a real GIF under 9 MB) and shows in the portal and wall mode. It is
+  skipped when no prompt is used; turning it off removes the countdown and
+  recording before the result.
 - **iPad / iPhone.** Safari does not allow web pages to go fullscreen. Use
   **Guided Access** (Settings → Accessibility → Guided Access) to lock the
   device to the browser.

@@ -76,9 +76,12 @@ module.exports = [
       t.check('dance GIF toggle shown (off for this run)', /off$/.test(await page.$eval('#btn-admin-dance', (b) => b.textContent.trim())));
       await page.click('#btn-admin-dance');
       await page.waitForFunction(() => /Applies to every kiosk/.test(document.getElementById('admin-dance-message').textContent), { timeout: 5000 }).catch(() => {});
+      t.check('dance countdown defaults to 3 seconds', (await page.$eval('#admin-dance-countdown', (s) => s.value)) === '3');
+      await page.select('#admin-dance-countdown', '10');
+      await page.waitForFunction(() => /countdown set to 10 seconds\. Applies to every kiosk/.test(document.getElementById('admin-dance-message').textContent), { timeout: 5000 }).catch(() => {});
       const shared = (await t.api('GET', '/api/kiosk-settings')).body.settings;
       t.check('menu changes are stored on the server', shared.identityCheck === 'strict' && shared.imageSize === '1K' &&
-        shared.mirror === false && shared.danceGif === true && shared.camera === null, json(shared));
+        shared.mirror === false && shared.danceGif === true && shared.danceCountdown === 10 && shared.camera === null, json(shared));
       await t.screenshot('menu');
       await t.closeOperatorMenu();
       t.check('camera released when the menu closes on the attract screen', await page.$eval('#admin-preview-video', (v) => !v.srcObject));
@@ -149,7 +152,7 @@ module.exports = [
     name: 'dance-gif',
     description: 'loading screen films a dance; the boomerang GIF is offered, saved and shown in portal + wall',
     env: { E2E_GEN_DELAYS: '1000,2000', E2E_SCORES: '9,9' },
-    settings: { danceGif: true },
+    settings: { danceGif: true, danceCountdown: 5 },
     async run(t) {
       const { page } = t;
       await t.setCredits(1);
@@ -164,17 +167,28 @@ module.exports = [
       const loading = await page.evaluate(() => ({
         dance: !document.getElementById('dance').hidden,
         title: document.querySelector('.dance-title').textContent,
+        sub: document.querySelector('.dance-sub').textContent,
+        label: document.querySelector('.dance-count-label').textContent,
+        badge: document.querySelector('.dance-badge').textContent,
         count: document.getElementById('dance-count').textContent,
-        frame: Boolean(document.querySelector('#dance .photo-frame')),
       }));
-      t.check('loading screen invites a dance with a countdown', loading.dance && /moves/i.test(loading.title) && /^[123]$/.test(loading.count), json(loading));
+      t.check('screen says it is a dance video, not another photo',
+        loading.dance && /DANCE VIDEO/.test(loading.title) && /not another photo/i.test(loading.sub) && /VIDEO/.test(loading.badge), json(loading));
+      t.check('countdown uses the operator setting (5s)', /Dance video starts in/i.test(loading.label) && loading.count === '5', json(loading));
       await t.screenshot('countdown');
-      await page.waitForSelector('#dance-rec:not([hidden])', { timeout: 6000 }).catch(() => {});
-      t.check('recording indicator shown', await page.$eval('#dance-rec', (el) => !el.hidden));
+      await page.waitForSelector('#dance-rec:not([hidden])', { timeout: 8000 }).catch(() => {});
+      await sleep(1500);
+      const rec = await page.evaluate(() => ({
+        rec: document.getElementById('dance-rec').textContent,
+        ring: document.getElementById('dance-stage').classList.contains('is-recording'),
+        countdownHidden: document.getElementById('dance-countdown').hidden,
+        progress: !document.getElementById('dance-progress').hidden && parseFloat(document.getElementById('dance-progress-bar').style.width) > 0,
+      }));
+      t.check('recording is unmistakable (REC DANCE VIDEO, red ring, progress)', /DANCE VIDEO/.test(rec.rec) && rec.ring && rec.countdownHidden && rec.progress, json(rec));
       await t.screenshot('recording');
       await page.waitForSelector('#screen-result.active', { timeout: 30000 });
       const waited = Date.now() - started;
-      t.check('result waits for the dance to finish', waited >= 7500, `${waited}ms`);
+      t.check('result waits for the dance to finish', waited >= 9500, `${waited}ms`);
       t.check('server told about the dance', (t.requests.generate[0] || {}).danceGif === true, json(t.requests.generate[0]));
 
       await page.waitForSelector('#variant-picker button.variant-option.is-gif', { timeout: 20000 }).catch(() => {});
@@ -193,12 +207,18 @@ module.exports = [
           isGif: img.src.startsWith('data:image/gif;base64,R0lGOD'),
           kb: Math.round(bytes.length / 1024),
           frames: (bytes.match(/\x21\xf9\x04/g) || []).length,
+          // Frame delay (centiseconds) from the first graphic control block.
+          delayCs: (() => {
+            const i = bytes.indexOf('\x21\xf9\x04');
+            return i < 0 ? 0 : bytes.charCodeAt(i + 4) + bytes.charCodeAt(i + 5) * 256;
+          })(),
           staged: document.getElementById('result-stage').classList.contains('is-gif'),
           compare: !document.getElementById('compare-handle').hidden,
         };
       });
       t.check('GIF shown full size with no compare slider', gif.isGif && gif.staged && !gif.compare, json(gif));
       t.check('GIF is a boomerang under 9 MB', gif.frames >= 40 && gif.kb > 0 && gif.kb < 9 * 1024, json(gif));
+      t.check('boomerang plays 2.5x fast (4cs per 10fps frame)', gif.delayCs === 4 || gif.delayCs === 8, json(gif));
       await t.screenshot('gif-selected');
 
       const gifError = await t.save();

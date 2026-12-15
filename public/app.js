@@ -36,6 +36,7 @@
     identity: 'createMe.identityCheck',
     imageSize: 'createMe.imageSize',
     danceGif: 'createMe.danceGif',
+    danceCountdown: 'createMe.danceCountdown',
   };
 
   // Output resolution sent to the server (operator menu): 2K keeps the most
@@ -43,6 +44,13 @@
   const IMAGE_SIZES = ['2K', '1K'];
   const DEFAULT_IMAGE_SIZE = '2K';
   const parseImageSize = (value) => (IMAGE_SIZES.includes(value) ? value : DEFAULT_IMAGE_SIZE);
+  // Countdown before the dance video (operator menu, shared per session).
+  const DANCE_COUNTDOWNS = [3, 5, 10];
+  const DEFAULT_DANCE_COUNTDOWN = 3;
+  const parseDanceCountdown = (value) => {
+    const n = Number(value);
+    return DANCE_COUNTDOWNS.includes(n) ? n : DEFAULT_DANCE_COUNTDOWN;
+  };
 
   function readSetting(key) {
     try {
@@ -154,6 +162,11 @@
   const danceBox = document.getElementById('dance');
   const danceVideo = document.getElementById('dance-video');
   const danceCount = document.getElementById('dance-count');
+  const danceCountdownBox = document.getElementById('dance-countdown');
+  const danceStage = document.getElementById('dance-stage');
+  const danceProgress = document.getElementById('dance-progress');
+  const danceProgressBar = document.getElementById('dance-progress-bar');
+  const adminDanceCountdown = document.getElementById('admin-dance-countdown');
   const danceRec = document.getElementById('dance-rec');
   const danceStatus = document.getElementById('dance-status');
   const resultIdentityWarning = document.getElementById('result-identity-warning');
@@ -189,6 +202,7 @@
   let imageSize = parseImageSize(readSetting(STORAGE_KEYS.imageSize));
   // Film a boomerang GIF while the AI generates (operator setting).
   let danceGifEnabled = readSetting(STORAGE_KEYS.danceGif) !== '0';
+  let danceCountdownSeconds = parseDanceCountdown(readSetting(STORAGE_KEYS.danceCountdown));
   // Close-up of the attendee's face, cropped in the background right after
   // capture; resolves to { base64, mimeType } or null. In-memory only.
   let faceReferencePromise = null;
@@ -533,6 +547,7 @@
     writeSetting(STORAGE_KEYS.imageSize, imageSize === DEFAULT_IMAGE_SIZE ? null : imageSize);
     writeSetting(STORAGE_KEYS.mirror, cameraMirrored ? null : '0');
     writeSetting(STORAGE_KEYS.danceGif, danceGifEnabled ? null : '0');
+    writeSetting(STORAGE_KEYS.danceCountdown, danceCountdownSeconds === DEFAULT_DANCE_COUNTDOWN ? null : String(danceCountdownSeconds));
     writeSetting(STORAGE_KEYS.muted, muted ? '1' : null);
   }
 
@@ -546,6 +561,7 @@
     identityLevel = faceCrop.parseLevel(settings.identityCheck);
     imageSize = parseImageSize(settings.imageSize);
     danceGifEnabled = settings.danceGif !== false;
+    danceCountdownSeconds = parseDanceCountdown(settings.danceCountdown);
     muted = settings.muted === true;
     const mirror = settings.mirror !== false;
     if (mirror !== cameraMirrored) {
@@ -606,6 +622,7 @@
       imageSize,
       mirror: cameraMirrored,
       danceGif: danceGifEnabled,
+      danceCountdown: danceCountdownSeconds,
       muted,
       camera: cameraChoice && cameraChoice.label ? { label: cameraChoice.label } : null,
       ...update,
@@ -1268,16 +1285,18 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Dance GIF: while the AI generates, a 3-2-1 countdown and a 5-second clip in
-  // the photo frame, turned into a looping boomerang GIF that is offered next
-  // to the AI photos (and saved/shown like any other photo).
+  // Dance GIF: while the AI generates, a countdown (operator setting) and a
+  // 5-second dance video in the photo frame, turned into an Instagram-style
+  // boomerang GIF that is offered next to the AI photos (and saved/shown like
+  // any other photo). The screen says loudly that this is a video, not
+  // another photo.
   // ---------------------------------------------------------------------------
-  const DANCE_COUNTDOWN_FROM = 3;
   const DANCE_SECONDS = 5;
   const DANCE_FPS = 10;
   const DANCE_SIZE = 480;
-  // 7cs per frame plays the 10fps clip back about 1.4x faster: boomerang-style.
-  const DANCE_DELAY_CS = 7;
+  // Boomerang speed: 4cs per frame plays the 10fps clip 2.5x faster, so the
+  // 5s dance becomes ~2s forward + ~2s backward, looping.
+  const DANCE_DELAY_CS = 4;
   // Comfortably under the server's 10MB image limit.
   const DANCE_MAX_BYTES = 9 * 1024 * 1024;
   let dance = null;
@@ -1291,7 +1310,10 @@
     dance = null;
     danceBox.hidden = true;
     danceRec.hidden = true;
+    danceProgress.hidden = true;
+    danceCountdownBox.hidden = true;
     danceCount.textContent = '';
+    danceStage.classList.remove('is-recording', 'is-countdown');
     screens.loading.classList.remove('is-dancing');
     if (!state) return;
     state.cancelled = true;
@@ -1321,12 +1343,16 @@
     danceBox.hidden = false;
     screens.loading.classList.add('is-dancing');
     danceRec.hidden = true;
-    danceStatus.textContent = 'Get ready to dance!';
+    danceProgress.hidden = true;
+    danceProgressBar.style.width = '0%';
+    danceStage.classList.add('is-countdown');
+    danceStatus.textContent = 'Get ready to dance! 🕺💃';
     danceVideo.play().catch(() => {});
 
     const film = async () => {
       const [frameImage, watermark] = await Promise.all([photoFrameImagePromise, watermarkImagePromise]);
-      for (let n = DANCE_COUNTDOWN_FROM; n > 0; n -= 1) {
+      danceCountdownBox.hidden = false;
+      for (let n = danceCountdownSeconds; n > 0; n -= 1) {
         if (state.cancelled) return null;
         danceCount.textContent = String(n);
         danceCount.classList.remove('is-ticking');
@@ -1338,8 +1364,12 @@
       if (state.cancelled) return null;
       state.phase = 'recording';
       danceCount.textContent = '';
+      danceCountdownBox.hidden = true;
+      danceStage.classList.remove('is-countdown');
+      danceStage.classList.add('is-recording');
       danceRec.hidden = false;
-      danceStatus.textContent = 'Dance! 💃🕺';
+      danceProgress.hidden = false;
+      danceStatus.textContent = 'Recording your dance video — DANCE! 💃🕺';
       playBeep(1568, 160);
 
       const canvas = document.createElement('canvas');
@@ -1357,12 +1387,15 @@
           frames.push(ctx.getImageData(0, 0, DANCE_SIZE, DANCE_SIZE).data);
         }
         const left = Math.ceil((total - i - 1) / DANCE_FPS);
-        danceStatus.textContent = left > 0 ? `Keep dancing! ${left}…` : 'Nice moves!';
+        danceProgressBar.style.width = `${Math.round(((i + 1) / total) * 100)}%`;
+        danceStatus.textContent = left > 0 ? `Recording your dance video — keep dancing! ${left}s` : 'Nice moves!';
       }
 
       state.phase = 'encoding';
       danceRec.hidden = true;
-      danceStatus.textContent = 'Nice moves! Turning it into a GIF…';
+      danceProgress.hidden = true;
+      danceStage.classList.remove('is-recording');
+      danceStatus.textContent = 'Nice moves! Making your boomerang GIF…';
       state.resolveFilmed();
       flushDeferredCameraRestart();
       if (frames.length < 2) return null;
@@ -1388,7 +1421,7 @@
       }
       if (!bytes || state.cancelled || bytes.length > DANCE_MAX_BYTES) return null;
       state.phase = 'ready';
-      danceStatus.textContent = 'Your dance GIF is ready! Your photo is almost done…';
+      danceStatus.textContent = 'Your boomerang GIF is ready! Your AI photo is almost done…';
       return `data:image/gif;base64,${bytesToBase64(bytes)}`;
     };
 
@@ -2294,6 +2327,7 @@
     updateAdminMenu();
     adminIdentity.value = identityLevel;
     adminImageSize.value = imageSize;
+    adminDanceCountdown.value = String(danceCountdownSeconds);
     renderCameraOptions();
   }
 
@@ -2380,6 +2414,12 @@
     pushSharedSettings({ danceGif: danceGifEnabled }, adminDanceMessage, `Dance GIF turned ${danceGifEnabled ? 'on' : 'off'}.`);
   });
 
+  adminDanceCountdown.addEventListener('change', () => {
+    danceCountdownSeconds = parseDanceCountdown(adminDanceCountdown.value);
+    adminDanceCountdown.value = String(danceCountdownSeconds);
+    pushSharedSettings({ danceCountdown: danceCountdownSeconds }, adminDanceMessage, `Dance countdown set to ${danceCountdownSeconds} seconds.`);
+  });
+
   if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
     navigator.mediaDevices.addEventListener('devicechange', () => {
       if (!adminModal.hidden) refreshCameraList(false);
@@ -2397,6 +2437,7 @@
     adminIdentityMessage.textContent = '';
     adminImageSize.value = imageSize;
     adminImageSizeMessage.textContent = '';
+    adminDanceCountdown.value = String(danceCountdownSeconds);
     adminDanceMessage.textContent = '';
     // Another kiosk may have changed the shared settings.
     refreshSharedSettings();

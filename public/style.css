@@ -432,22 +432,68 @@ textarea:focus { border-color: var(--accent); }
 }
 .dance[hidden] { display: none; }
 
+.dance-kicker {
+  margin: 2px 0 6px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: #dcfce7;
+  color: #166534;
+  font-size: 0.9rem;
+  font-weight: 700;
+  text-align: center;
+}
+
 .dance-title {
-  margin: 4px 0 10px;
-  font-size: clamp(1.15rem, 3vmin, 1.6rem);
-  font-weight: 800;
+  margin: 4px 0 4px;
+  font-size: clamp(1.5rem, 4.2vmin, 2.2rem);
+  font-weight: 900;
+  letter-spacing: 0.02em;
   text-align: center;
   color: var(--accent);
 }
 
+.dance-sub {
+  margin: 0 0 10px;
+  max-width: 34em;
+  font-size: 1rem;
+  text-align: center;
+}
+
+/* A "video" look that can't be mistaken for the photo camera: thick dark
+   film border, a VIDEO badge, and a pulsing red ring while recording. */
 .dance-stage {
   position: relative;
-  width: min(100%, 52vh);
-  width: min(100%, 52svh);
+  width: min(100%, 50vh);
+  width: min(100%, 50svh);
   aspect-ratio: 1;
   overflow: hidden;
   background: var(--white);
-  border-radius: 12px;
+  border: 8px solid #111827;
+  border-radius: 16px;
+  box-shadow: 0 0 0 4px rgba(17, 24, 39, 0.15);
+  transition: border-color 0.2s;
+}
+.dance-stage.is-recording {
+  border-color: #ef4444;
+  animation: dance-rec-ring 1s ease-in-out infinite;
+}
+@keyframes dance-rec-ring {
+  0%, 100% { box-shadow: 0 0 0 4px rgba(239, 68, 68, 0.35); }
+  50% { box-shadow: 0 0 0 14px rgba(239, 68, 68, 0.1); }
+}
+
+.dance-badge {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 3;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(17, 24, 39, 0.75);
+  color: #fff;
+  font-size: 0.85rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
 }
 
 .dance-count {
@@ -455,15 +501,29 @@ textarea:focus { border-color: var(--accent); }
   inset: 0;
   z-index: 3;
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
+  gap: 4px;
   pointer-events: none;
-  font-size: clamp(4rem, 18vmin, 9rem);
-  font-weight: 900;
+  background: rgba(17, 24, 39, 0.45);
   color: var(--white);
+  text-align: center;
   text-shadow: 0 4px 24px rgba(30, 41, 59, 0.6);
 }
-.dance-count.is-ticking { animation: countdown-tick 1s ease-out; }
+.dance-count[hidden] { display: none; }
+.dance-count-label {
+  font-size: clamp(1.1rem, 3.6vmin, 1.8rem);
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.dance-count-number {
+  font-size: clamp(4rem, 18vmin, 9rem);
+  font-weight: 900;
+  line-height: 1;
+}
+.dance-count-number.is-ticking { animation: countdown-tick 1s ease-out; }
 
 .dance-rec {
   position: absolute;
@@ -473,12 +533,12 @@ textarea:focus { border-color: var(--accent); }
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 10px;
+  padding: 6px 12px;
   border-radius: 999px;
-  background: rgba(0, 0, 0, 0.55);
+  background: #ef4444;
   color: #fff;
-  font-size: 0.85rem;
-  font-weight: 800;
+  font-size: 0.95rem;
+  font-weight: 900;
   letter-spacing: 0.05em;
 }
 .dance-rec[hidden] { display: none; }
@@ -486,14 +546,33 @@ textarea:focus { border-color: var(--accent); }
   width: 10px;
   height: 10px;
   border-radius: 50%;
-  background: #ef4444;
+  background: #fff;
   animation: rec-blink 1s steps(2, start) infinite;
 }
 @keyframes rec-blink { to { visibility: hidden; } }
 
+.dance-progress {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 3;
+  height: 10px;
+  background: rgba(17, 24, 39, 0.4);
+}
+.dance-progress[hidden] { display: none; }
+.dance-progress span {
+  display: block;
+  width: 0;
+  height: 100%;
+  background: #ef4444;
+  transition: width 0.1s linear;
+}
+
 .dance-status {
   margin: 10px 0 0;
-  font-weight: 700;
+  font-size: 1.1rem;
+  font-weight: 800;
   text-align: center;
 }
 
@@ -1049,7 +1128,8 @@ html.cursor-hidden * { cursor: none !important; }
   .attract-placeholder,
   .attract-cta,
   .countdown-number.is-ticking,
-  .dance-count.is-ticking { animation: none; }
+  .dance-count-number.is-ticking,
+  .dance-stage.is-recording { animation: none; }
   .attract-slide { transition: none; }
   .camera-flash.is-flashing { animation-duration: 0.2s; }
 }

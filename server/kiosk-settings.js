@@ -2,7 +2,8 @@
 
 /**
  * Operator settings shared by every kiosk using the same session code
- * (identity check, photo quality, mirror, dance GIF, camera, sound). Stored
+ * (identity check, photo quality, mirror, dance GIF and its countdown,
+ * camera, sound). Stored
  * per session under <DATA_DIR>/settings/<sha256(sessionCode)>.json — the same
  * durable volume as saved photos — so a second iPad, or a reloaded one, picks
  * up what the operator set on another kiosk.
@@ -23,6 +24,7 @@ const settingsDir = path.join(process.env.DATA_DIR || path.join(__dirname, '..',
 
 const IDENTITY_CHECKS = ['off', 'lenient', 'balanced', 'strict'];
 const IMAGE_SIZES = ['2K', '1K'];
+const DANCE_COUNTDOWNS = [3, 5, 10];
 const MAX_CAMERA_LABEL = 120;
 
 const DEFAULTS = Object.freeze({
@@ -30,6 +32,7 @@ const DEFAULTS = Object.freeze({
   imageSize: '2K',
   mirror: true,
   danceGif: true,
+  danceCountdown: 3,
   muted: false,
   camera: null,
 });
@@ -57,6 +60,10 @@ function validateUpdate(update) {
         break;
       case 'imageSize':
         if (!IMAGE_SIZES.includes(raw)) return { ok: false, error: 'Invalid image size setting.' };
+        value[key] = raw;
+        break;
+      case 'danceCountdown':
+        if (!DANCE_COUNTDOWNS.includes(raw)) return { ok: false, error: 'Invalid dance countdown setting.' };
         value[key] = raw;
         break;
       case 'mirror':

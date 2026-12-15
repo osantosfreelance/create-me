@@ -135,12 +135,19 @@
       <div class="spinner" aria-label="Generating"></div>
       <p>Generating your image&hellip; this can take up to 30 seconds.</p>
       <div id="dance" class="dance" hidden>
-        <p class="dance-title">While the AI works its magic&hellip; show us your moves! &#128131;&#128378;</p>
-        <div class="dance-stage">
+        <p class="dance-kicker">&#9989; Your photo is taken &mdash; the AI is working on it</p>
+        <h2 class="dance-title">&#127916; Bonus: DANCE VIDEO! &#128378;&#128131;</h2>
+        <p class="dance-sub">This is <strong>not another photo</strong>. We film you dancing for a few seconds and turn it into a <strong>boomerang GIF</strong>.</p>
+        <div id="dance-stage" class="dance-stage">
           <video id="dance-video" autoplay playsinline muted></video>
           <img class="photo-frame" data-session-asset="photo-frame" alt="" hidden />
-          <div id="dance-count" class="dance-count" aria-live="assertive"></div>
-          <div id="dance-rec" class="dance-rec" hidden><span class="dance-rec-dot"></span>REC</div>
+          <div class="dance-badge">&#127916; VIDEO</div>
+          <div id="dance-countdown" class="dance-count" aria-live="assertive" hidden>
+            <span class="dance-count-label">Dance video starts in</span>
+            <span id="dance-count" class="dance-count-number"></span>
+          </div>
+          <div id="dance-rec" class="dance-rec" hidden><span class="dance-rec-dot"></span>REC &middot; DANCE VIDEO</div>
+          <div id="dance-progress" class="dance-progress" hidden><span id="dance-progress-bar"></span></div>
         </div>
         <p id="dance-status" class="dance-status" role="status">Get ready to dance!</p>
       </div>
@@ -288,7 +295,13 @@
       <div class="admin-quota">
         <label for="btn-admin-dance">Dance GIF while waiting</label>
         <button id="btn-admin-dance" class="btn btn-secondary" type="button">Dance GIF: on</button>
-        <p class="admin-quota-message">While the AI works, attendees get a 3-2-1 countdown and a 5-second dance clip that becomes a boomerang GIF, offered next to the AI photos.</p>
+        <p class="admin-quota-message">While the AI works, attendees get a countdown and a 5-second dance video that becomes an Instagram-style boomerang GIF (sped up, forward then backward), offered next to the AI photos.</p>
+        <label for="admin-dance-countdown">Countdown before the dance video</label>
+        <select id="admin-dance-countdown">
+          <option value="3">3 seconds</option>
+          <option value="5">5 seconds</option>
+          <option value="10">10 seconds</option>
+        </select>
         <p id="admin-dance-message" role="status" class="admin-quota-message"></p>
       </div>
       <p class="admin-quota-message">Settings above are shared by every kiosk using this session code.</p>
