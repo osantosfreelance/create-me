@@ -20,12 +20,14 @@ const http = require('http');
 const https = require('https');
 const helmet = require('helmet');
 const rateLimit = require('express-rate-limit');
-const { generateImage, detectFace, verifyIdentity, isConfigured } = require('./gemini');
+const { generateImage, detectFace, verifyIdentity, isConfigured, parseImageSize } = require('./gemini');
 const { validatePrompt, validateImage, analyzePrompt } = require('./guardrails');
-const { IDENTITY_LEVELS, resolveIdentityLevel, selectVariants } = require('./identity');
+const { IDENTITY_LEVELS, resolveIdentityLevel } = require('./identity');
+const { createJobStore } = require('./variant-jobs');
 const storage = require('./storage');
 const credits = require('./credits');
 const saveReceipts = new Map();
+const variantJobs = createJobStore();
 const { savePhoto, findPhoto, listPhotosForSession, setHidden, deletePhoto, UUID_PATTERN } = storage;
 const { attachRealtime, broadcastPhoto, broadcastPhotoUpdated, broadcastPhotoDeleted } = require('./realtime');
 const { configForSession, findPreset, readFraming, writeFraming, validatePhotoZoom } = require('./kiosk-config');
@@ -305,7 +307,7 @@ function buildPrompt(assetIndex, presetId, freeText) {
 app.post('/api/generate', generateLimiter, sessionCodeMiddleware, async (req, res) => {
   const opStart = Date.now();
   try {
-    const { imageBase64, mimeType, prompt, presetId, faceImageBase64, faceMimeType, identityCheck } = req.body || {};
+    const { imageBase64, mimeType, prompt, presetId, faceImageBase64, faceMimeType, identityCheck, imageSize: imageSizeRaw } = req.body || {};
     const { assetIndex, sessionCode } = resolveSession(req);
     const promptChars = typeof prompt === 'string' ? prompt.length : 0;
     const imageBytesApprox = typeof imageBase64 === 'string' ? Math.floor((imageBase64.length * 3) / 4) : 0;
@@ -322,6 +324,12 @@ app.post('/api/generate', generateLimiter, sessionCodeMiddleware, async (req, re
     }
 
     if (!identityLevel) return res.status(400).json({ error: 'Invalid identity check setting.' });
+
+    // Output size chosen in the operator menu; absent = server default.
+    const imageSize = imageSizeRaw === undefined || imageSizeRaw === null || imageSizeRaw === ''
+      ? undefined
+      : parseImageSize(imageSizeRaw);
+    if (imageSize === null) return res.status(400).json({ error: 'Invalid image size setting.' });
 
     // The face close-up is an optional identity reference cropped by the
     // kiosk from the same capture; only used when the identity check is on.
@@ -350,57 +358,97 @@ app.post('/api/generate', generateLimiter, sessionCodeMiddleware, async (req, re
     }
     if (remaining === null) return res.status(403).json({ error: 'No generations remaining. Please ask the operator.' });
 
-    // Variants run in parallel so the attendee waits for the slowest one, not
-    // the sum. One failed variant (e.g. a safety block on just that sample)
-    // shouldn't cost the attendee the other, so only fail if all of them do.
-    // With the identity check on, each variant is scored for "same person" as
-    // soon as it is generated; a checker error scores null (fail open).
+    // Variants run in parallel and the request answers as soon as the first
+    // one is ready, so the attendee waits for the fastest generation, not the
+    // slowest. The other variant and the identity check (each variant scored
+    // for "same person"; a checker error is never flagged) continue in the
+    // background and the kiosk long-polls /api/generate/status for them. One
+    // failed variant (e.g. a safety block on just that sample) shouldn't cost
+    // the attendee the other, so only fail if all of them do.
     const minScore = IDENTITY_LEVELS[identityLevel];
     const { stylized } = analyzePrompt(promptCheck.prompt);
     const original = { imageBase64, mimeType: mimeType.toLowerCase() };
-    const settled = await Promise.allSettled(
-      Array.from({ length: VARIANT_COUNT }, async (_, i) => {
-        const variantId = `${req.requestId}#${i + 1}`;
-        const image = await generateImage({
+    const job = variantJobs.create({ sessionCode, count: VARIANT_COUNT, minScore });
+    const runVariant = async (i) => {
+      const variantId = `${req.requestId}#${i + 1}`;
+      let image;
+      try {
+        image = await generateImage({
           ...original,
           prompt: promptCheck.prompt,
           requestId: variantId,
           faceReference,
+          imageSize,
         });
-        if (minScore === null) return { image, score: null };
-        let score = null;
-        try {
-          score = await verifyIdentity({ original, result: image, faceReference, stylized, requestId: variantId });
-          console.log(`[${variantId}] identity:score=${score} min=${minScore}`);
-        } catch (err) {
-          console.warn(`[${variantId}] identity:check-failed`, err.message);
-        }
-        return { image, score };
-      })
-    );
-    const results = settled.filter((s) => s.status === 'fulfilled').map((s) => s.value);
-    if (!results.length) throw settled[0].reason;
-    const { selected, warning } = minScore === null
-      ? { selected: results, warning: false }
-      : selectVariants(results, minScore);
-    const images = selected.map((r) => r.image);
+      } catch (err) {
+        console.warn(`[${variantId}] variant:failed`, err.message);
+        job.setFailed(i, err);
+        return;
+      }
+      console.log(`[${variantId}] variant:ready ms=${Date.now() - opStart}`);
+      job.setImage(i, image);
+      if (minScore === null) return;
+      let score = null;
+      try {
+        score = await verifyIdentity({ original, result: image, faceReference, stylized, requestId: variantId });
+        console.log(`[${variantId}] identity:score=${score} min=${minScore} ms=${Date.now() - opStart}`);
+      } catch (err) {
+        console.warn(`[${variantId}] identity:check-failed`, err.message);
+      }
+      job.setScore(i, score);
+    };
+    const tasks = Array.from({ length: VARIANT_COUNT }, (_, i) => runVariant(i));
+    await job.firstResult();
+    if (!job.readyCount) throw job.variants[0].error;
+    Promise.all(tasks).then(() => {
+      const flagged = job.variants.filter((v) => v.identity === 'warn').length;
+      console.log(`[${req.requestId}] generate:complete variants=${job.readyCount}/${VARIANT_COUNT} identityFlagged=${flagged} totalMs=${Date.now() - opStart}`);
+    });
 
-    const resultBytesApprox = images.reduce((sum, img) => sum + Math.floor((img.imageBase64.length * 3) / 4), 0);
-    console.log(
-      `[${req.requestId}] generate:success variants=${images.length}/${VARIANT_COUNT} identityWarning=${warning} imageBytesApprox=${resultBytesApprox} totalMs=${Date.now() - opStart}`
-    );
-
+    // The receipt allows one save per delivered variant; later variants add
+    // to it as they arrive (re-registering it, since a used-up receipt is
+    // removed from the map).
     const receipt = crypto.randomBytes(32).toString('hex');
     const now = Date.now();
     for (const [token, entry] of saveReceipts) if (entry.expires < now) saveReceipts.delete(token);
-    saveReceipts.set(receipt, { sessionCode, expires: now + 30 * 60 * 1000, remaining: images.length });
-    res.json({ images, remaining, saveReceipt: receipt, identityWarning: warning });
+    const receiptEntry = { sessionCode, expires: now + 30 * 60 * 1000, remaining: job.readyCount };
+    saveReceipts.set(receipt, receiptEntry);
+    job.onReady = () => {
+      receiptEntry.remaining += 1;
+      saveReceipts.set(receipt, receiptEntry);
+    };
+
+    const snapshot = job.snapshot();
+    console.log(
+      `[${req.requestId}] generate:first-result variants=${job.readyCount}/${VARIANT_COUNT} imageSize=${imageSize || 'default'} totalMs=${Date.now() - opStart}`
+    );
+    res.json({ ...snapshot, jobToken: job.token, remaining, saveReceipt: receipt });
   } catch (err) {
     // Never log err.request/response bodies here — they may contain image data.
     console.error(`[${req.requestId}] generate:failed`, err.message);
     const status = err.statusCode || 502;
     res.status(status).json({ error: err.publicMessage || 'Image generation failed. Please try again.' });
   }
+});
+
+// Long-poll for the rest of a generation: variants that weren't ready when
+// /api/generate answered and identity-check verdicts. Answers as soon as
+// something changed since `version` (or after ~20s with no change).
+const generateStatusLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 60,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many requests. Please wait a moment and try again.' },
+});
+
+app.post('/api/generate/status', generateStatusLimiter, sessionCodeMiddleware, async (req, res) => {
+  const { jobToken, version, have } = req.body || {};
+  const job = variantJobs.get(jobToken, resolveSession(req).sessionCode);
+  if (!job) return res.status(404).json({ error: 'That result is no longer available.' });
+  await job.waitForChange(Number.isInteger(version) ? version : -1, 20 * 1000);
+  const known = Array.isArray(have) ? have.filter(Number.isInteger) : [];
+  res.json(job.snapshot(known));
 });
 
 // Locates the attendee's face in the capture so the kiosk can crop a close-up

@@ -161,8 +161,12 @@
         <button id="btn-start-over" class="btn btn-ghost">Start over</button>
         <button id="btn-save" class="btn btn-primary">Save</button>
       </div>
+      <p id="result-identity-checking" class="checking-text" role="status" hidden>
+        <span>Checking it still looks like you&hellip;</span>
+        <span class="checking-bar" aria-hidden="true"></span>
+      </p>
       <p id="result-identity-warning" class="notice-text" role="status" hidden>
-        Heads up: the AI may have changed how you look. If this doesn&rsquo;t look like you, tap &ldquo;Change style&rdquo; to try again.
+        Heads up: this one may not look quite like you. Pick another option or tap &ldquo;Change style&rdquo; to try again.
       </p>
       <p id="save-error" class="error-text" hidden></p>
     </section>
@@ -258,9 +262,18 @@
           <option value="balanced">On &mdash; balanced (recommended)</option>
           <option value="strict">On &mdash; strict</option>
         </select>
-        <p class="admin-quota-message">Finds the attendee&rsquo;s face, sends a close-up as an identity reference and has AI grade every result for &ldquo;same person&rdquo;. Results that fail are hidden (or shown with a notice if all fail). Stricter hides more.</p>
-        <p class="admin-warning">&#9888; Adds extra AI calls per photo (higher cost) and about 3&ndash;6 seconds of waiting.</p>
+        <p class="admin-quota-message">Finds the attendee&rsquo;s face, sends a close-up as an identity reference and has AI grade every result for &ldquo;same person&rdquo;. Photos show right away; the grade arrives a few seconds later and results that may not look like the attendee get a warning. Stricter flags more.</p>
+        <p class="admin-warning">&#9888; Adds extra AI calls per photo (higher cost). The grade appears 3&ndash;6 seconds after the photo.</p>
         <p id="admin-identity-message" role="status" class="admin-quota-message"></p>
+      </div>
+      <div class="admin-quota">
+        <label for="admin-image-size">Photo quality</label>
+        <select id="admin-image-size">
+          <option value="2K">High detail &mdash; 2K (about 20 s, best likeness)</option>
+          <option value="1K">Fast &mdash; 1K (about 15 s)</option>
+        </select>
+        <p class="admin-quota-message">2K gives the AI more pixels of the face to keep, so people look more like themselves.</p>
+        <p id="admin-image-size-message" role="status" class="admin-quota-message"></p>
       </div>
       <form id="admin-framing" class="admin-quota">
         <div class="admin-framing-preview" aria-label="Framing preview">

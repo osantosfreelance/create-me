@@ -80,8 +80,9 @@ touch laptop:
   and the combined prompt still goes through the guardrails.
 - **Two variants.** Every generation produces **two** images in parallel. The
   attendee picks one on the result screen, and an animated before/after wipe
-  (plus a draggable slider) compares it with the original photo. If one
-  variant fails, the other is still shown.
+  (plus a draggable slider) compares it with the original photo. The first
+  finished variant is shown right away and the second appears when ready. If
+  one variant fails, the other is still shown.
 - **"Still there?"** 15 seconds before the 90-second idle reset, a countdown
   dialog appears. Any tap dismisses it. The reset never fires while a
   generation is in flight.
@@ -92,7 +93,8 @@ touch laptop:
 - **Operator menu.** Tap the **top-left corner 5 times within 3 seconds** to
   open a PIN pad. The correct PIN opens a menu with **Change session**,
    **Remaining generations**, **Camera**, **Mirror camera on/off**, **Face identity check**
-   (off / lenient / balanced / strict — adds cost and ~3–6s per photo),
+   (off / lenient / balanced / strict — adds cost; the grade appears a few seconds after the photo),
+   **Photo quality** (2K ~20s / 1K ~15s),
    **Enter/Exit fullscreen**, and **Sound on/off**.
    The PIN comes from the `OPERATOR_PIN` environment variable (digits, up to 12) and is
   checked server-side, with rate limiting. **If `OPERATOR_PIN` is not set, the
@@ -533,10 +535,16 @@ something the model guarantees on its own. Several things work together in
 - **Minimal thinking** (`thinkingConfig: { thinkingLevel: "MINIMAL" }`) is the
   main latency lever — the default thinking budget was responsible for ~18s
   generations (~28s at 2K), and these edits need no deep reasoning.
-  `imageConfig` pins a square **2K** output so the result matches the square
-  frame without being cropped into; 2K (rather than 1K) gives the face enough
-  pixels to keep fine identity detail, at about the same latency as 1K with
-  default thinking.
+  `imageConfig` pins a square output so the result matches the square frame
+  without being cropped into. Its size is an operator setting (**Photo
+  quality**): **2K** (default, ~20s) gives the face enough pixels to keep fine
+  identity detail; **1K** (~15s) is faster. `IMAGE_SIZE=1K|2K` sets the
+  server default for kiosks that don't send one.
+- **Progressive results.** `/api/generate` answers as soon as the **first**
+  variant is ready, so the attendee waits for the fastest generation rather
+  than the slowest. The other variant (shown as a spinner thumbnail) and the
+  identity verdicts are long-polled from `/api/generate/status`. The jobs live
+  in memory, which is fine because the service runs as one instance.
 - **Self-healing config.** `thinkingConfig`/`imageConfig` are newer fields that
   some model/API-version combinations reject outright with a 400
   (`Unknown name "thinking_config" at 'generation_config'`). When that happens
@@ -553,11 +561,12 @@ something the model guarantees on its own. Several things work together in
   and crops a close-up, which is sent with the photo as an identity reference.
   Every generated variant is then graded 0–10 for "same person" (permanent
   facial structure only — hair, makeup, outfit and art style are ignored).
-  Variants below the threshold (lenient 5 / balanced 6 / strict 7) are hidden;
-  if every variant fails, all are shown best-first with a notice suggesting
-  "Change style". A grading error never hides a photo. This adds ~3 extra
-  model calls per photo and ~3–6s of waiting, so it can be turned off in the
-  operator menu.
+  Grading runs **after** the photo is shown: a "Checking it still looks like
+  you…" bar appears under it, and every variant stays visible — one below the
+  threshold (lenient 5 / balanced 6 / strict 7) gets a warning badge and a
+  notice suggesting another option or "Change style". A grading error never
+  flags a photo. This adds ~3 extra model calls per photo (cost), but no extra
+  waiting before the photo appears, and can be turned off in the operator menu.
 - **Same framing.** The model is told to keep each person at the same size and
   position — zooming out shrinks the face and loses likeness; fitting the
   photo into the frame is done afterwards by the operator framing setting.
@@ -668,6 +677,8 @@ server/
   index.js        - Express app: static file serving + API endpoints
   gemini.js       - Gemini Nano Banana 2.1 REST API client
   guardrails.js   - prompt/image validation and abuse-prevention rules
+  identity.js     - face identity check levels and verdicts
+  variant-jobs.js - in-memory state for progressive results (/api/generate/status)
   storage.js      - durable file-backed store for saved photos (DATA_DIR),
                     incl. hide/delete moderation
   realtime.js     - WebSocket fan-out that pushes photo changes to the portal

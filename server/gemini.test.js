@@ -206,6 +206,8 @@ test('2K output and optional face close-up sent after the photo', async () => {
   global.fetch = async (url, options) => { body = JSON.parse(options.body); return response(200, image); };
   await generateImage(input);
   assert.equal(body.generationConfig.imageConfig.imageSize, '2K');
+  await generateImage({ ...input, imageSize: '1k' });
+  assert.equal(body.generationConfig.imageConfig.imageSize, '1K');
   assert.equal(body.contents[0].parts.length, 3);
   await generateImage({ ...input, faceReference: { imageBase64: 'face-crop', mimeType: 'image/jpeg' } });
   const parts = body.contents[0].parts;

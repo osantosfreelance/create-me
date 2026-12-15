@@ -10,7 +10,8 @@
  * The only things persisted (localStorage) are operator settings for this
  * device: the session code the operator unlocked the kiosk with, so attendees
  * never see the login screen, the sound on/off preference, the chosen camera
- * and whether it is mirrored, and the face identity check level. All are
+ * and whether it is mirrored, the face identity check level and the output
+ * image size. All are
  * changed from the PIN-protected operator menu (5 quick taps on the top-left
  * corner).
  */
@@ -32,7 +33,14 @@
     camera: 'createMe.camera',
     mirror: 'createMe.mirror',
     identity: 'createMe.identityCheck',
+    imageSize: 'createMe.imageSize',
   };
+
+  // Output resolution sent to the server (operator menu): 2K keeps the most
+  // facial detail (~20s), 1K is faster (~15s).
+  const IMAGE_SIZES = ['2K', '1K'];
+  const DEFAULT_IMAGE_SIZE = '2K';
+  const parseImageSize = (value) => (IMAGE_SIZES.includes(value) ? value : DEFAULT_IMAGE_SIZE);
 
   function readSetting(key) {
     try {
@@ -137,7 +145,10 @@
   const adminCameraMessage = document.getElementById('admin-camera-message');
   const adminIdentity = document.getElementById('admin-identity');
   const adminIdentityMessage = document.getElementById('admin-identity-message');
+  const adminImageSize = document.getElementById('admin-image-size');
+  const adminImageSizeMessage = document.getElementById('admin-image-size-message');
   const resultIdentityWarning = document.getElementById('result-identity-warning');
+  const resultIdentityChecking = document.getElementById('result-identity-checking');
   const adminFraming = document.getElementById('admin-framing');
   const adminPhotoScale = document.getElementById('admin-photo-scale');
   const adminPhotoOffset = document.getElementById('admin-photo-offset');
@@ -161,6 +172,7 @@
   let cameraStartToken = 0;
   // Face identity check strictness ("off" skips detection and grading).
   let identityLevel = faceCrop.parseLevel(readSetting(STORAGE_KEYS.identity));
+  let imageSize = parseImageSize(readSetting(STORAGE_KEYS.imageSize));
   // Close-up of the attendee's face, cropped in the background right after
   // capture; resolves to { base64, mimeType } or null. In-memory only.
   let faceReferencePromise = null;
@@ -170,6 +182,15 @@
   let resultImageDataUrl = null;
   let composedResultImage = null;
   let resultVariants = [];
+  // Parallel to resultVariants: the server's variant index and its identity
+  // verdict (off | checking | ok | warn | unknown).
+  let resultVariantIds = [];
+  let resultVariantIdentity = [];
+  // Variants still being generated in the background (shown as placeholders).
+  let pendingVariantCount = 0;
+  // Bumped whenever the result is replaced or abandoned, which stops the
+  // background status polling of the previous result.
+  let variantFollowToken = 0;
   // Save state is scoped to each variant of the current result and attendee.
   let savedVariantUrls = [];
   let savedVariantErrors = [];
@@ -1118,6 +1139,7 @@
           presetId: preset ? preset.id : undefined,
           sessionCode: currentSessionCode,
           identityCheck: identityLevel,
+          imageSize,
           faceImageBase64: faceReference ? faceReference.base64 : undefined,
           faceMimeType: faceReference ? faceReference.mimeType : undefined,
         }),
@@ -1129,13 +1151,17 @@
         throw new Error(data.error || 'Image generation failed.');
       }
 
-      const images = (Array.isArray(data.images) ? data.images : [])
-        .filter((img) => img && img.imageBase64 && img.mimeType)
-        .map((img) => `data:${img.mimeType};base64,${img.imageBase64}`);
-      if (!images.length) throw new Error('The AI did not return an image. Please try again.');
+      const ready = readyVariants(data);
+      if (!ready.length) throw new Error('The AI did not return an image. Please try again.');
 
       saveReceipt = data.saveReceipt;
-      showResult(images, { compare: true, identityWarning: data.identityWarning === true });
+      showResult(ready.map((v) => v.url), {
+        compare: true,
+        ids: ready.map((v) => v.index),
+        identity: ready.map((v) => v.identity),
+        pending: countPending(data),
+      });
+      if (!data.done && data.jobToken) followVariantJob(data.jobToken, data.version, variantFollowToken);
     } catch (err) {
       if (token !== generationToken) return;
       fatalErrorText.textContent = err.message || 'Something went wrong. Please try again.';
@@ -1143,6 +1169,68 @@
     } finally {
       if (token === generationToken) setGenerateBusy(false);
     }
+  }
+
+  // Variants in a server snapshot that carry image data.
+  function readyVariants(data) {
+    return (Array.isArray(data.variants) ? data.variants : [])
+      .filter((v) => v && v.status === 'ready' && v.imageBase64 && v.mimeType)
+      .map((v) => ({ index: v.index, identity: v.identity, url: `data:${v.mimeType};base64,${v.imageBase64}` }));
+  }
+
+  function countPending(data) {
+    return (Array.isArray(data.variants) ? data.variants : []).filter((v) => v && v.status === 'pending').length;
+  }
+
+  // Long-polls the server for variants that weren't ready yet and for
+  // identity-check verdicts, until everything is in or the result is
+  // replaced/abandoned (followToken changes).
+  async function followVariantJob(jobToken, version, followToken) {
+    let failures = 0;
+    while (followToken === variantFollowToken) {
+      try {
+        const res = await fetch('/api/generate/status', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Session-Code': currentSessionCode || '' },
+          body: JSON.stringify({ jobToken, version, have: resultVariantIds, sessionCode: currentSessionCode }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (followToken !== variantFollowToken) return;
+        if (!res.ok) throw new Error(data.error || 'Status check failed.');
+        failures = 0;
+        version = data.version;
+        applyVariantStatus(data);
+        if (data.done) return;
+      } catch (err) {
+        failures += 1;
+        if (failures >= 3) {
+          console.warn('Giving up on background results.', err);
+          if (followToken !== variantFollowToken) return;
+          pendingVariantCount = 0;
+          resultVariantIdentity = resultVariantIdentity.map((s) => (s === 'checking' ? 'unknown' : s));
+          refreshResultChrome();
+          return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+      }
+    }
+  }
+
+  function applyVariantStatus(data) {
+    const variants = Array.isArray(data.variants) ? data.variants : [];
+    variants.forEach((v) => {
+      const at = resultVariantIds.indexOf(v.index);
+      if (at !== -1) resultVariantIdentity[at] = v.identity;
+    });
+    readyVariants(data)
+      .filter((v) => !resultVariantIds.includes(v.index))
+      .forEach((v) => {
+        resultVariants.push(v.url);
+        resultVariantIds.push(v.index);
+        resultVariantIdentity.push(v.identity);
+      });
+    pendingVariantCount = countPending(data);
+    refreshResultChrome();
   }
 
   // ---------------------------------------------------------------------------
@@ -1154,46 +1242,85 @@
   let revealFrame = null;
   let compareDragging = false;
 
-  function showResult(images, { compare, identityWarning = false }) {
+  function showResult(images, { compare, ids = [], identity = [], pending = 0 }) {
+    variantFollowToken += 1;
     resultVariants = images;
+    resultVariantIds = images.map((_, i) => (Number.isInteger(ids[i]) ? ids[i] : i));
+    resultVariantIdentity = images.map((_, i) => identity[i] || 'off');
+    pendingVariantCount = pending;
     savedVariantUrls = [];
     savedVariantErrors = [];
     btnSave.disabled = false;
     compareEnabled = compare;
-    resultIdentityWarning.hidden = !identityWarning;
-    renderVariantPicker();
-
-    const hasVariants = images.length > 1;
-    resultExtras.hidden = !(hasVariants || compare);
-    resultExtrasHint.textContent = hasVariants
-      ? 'Pick your favourite \u2014 drag across the photo to compare with your original'
-      : 'Drag across the photo to compare with your original';
-    screens.result.classList.toggle('has-extras', !resultExtras.hidden);
-    screens.result.classList.toggle('has-variants', hasVariants);
+    selectedVariantIndex = 0;
+    refreshResultChrome();
 
     showScreen('result');
     selectVariant(0, { animate: true });
   }
 
+  // Re-renders everything around the photo that depends on how many variants
+  // there are and their identity verdicts; never touches the selected photo.
+  function refreshResultChrome() {
+    renderVariantPicker();
+    const hasVariants = resultVariants.length + pendingVariantCount > 1;
+    resultExtras.hidden = !(hasVariants || compareEnabled);
+    resultExtrasHint.textContent = hasVariants
+      ? 'Pick your favourite \u2014 drag across the photo to compare with your original'
+      : 'Drag across the photo to compare with your original';
+    screens.result.classList.toggle('has-extras', !resultExtras.hidden);
+    screens.result.classList.toggle('has-variants', hasVariants);
+    updateIdentityNotice();
+  }
+
+  function updateIdentityNotice() {
+    const state = resultVariantIdentity[selectedVariantIndex];
+    resultIdentityChecking.hidden = state !== 'checking';
+    resultIdentityWarning.hidden = state !== 'warn';
+  }
+
   function renderVariantPicker() {
     variantPicker.innerHTML = '';
-    variantPicker.hidden = resultVariants.length < 2;
+    const total = resultVariants.length + pendingVariantCount;
+    variantPicker.hidden = total < 2;
     if (variantPicker.hidden) return;
     resultVariants.forEach((src, i) => {
       const option = document.createElement('button');
       option.type = 'button';
       option.className = 'variant-option';
       option.setAttribute('role', 'radio');
-      option.setAttribute('aria-label', `Option ${i + 1}`);
+      const flagged = resultVariantIdentity[i] === 'warn';
+      option.classList.toggle('is-flagged', flagged);
+      option.classList.toggle('is-selected', i === selectedVariantIndex);
+      option.setAttribute('aria-checked', i === selectedVariantIndex ? 'true' : 'false');
+      option.setAttribute('aria-label', flagged ? `Option ${i + 1} (may not look like you)` : `Option ${i + 1}`);
       const img = document.createElement('img');
       img.src = src;
       img.alt = '';
       option.appendChild(img);
+      if (flagged) {
+        const badge = document.createElement('span');
+        badge.className = 'variant-flag';
+        badge.setAttribute('aria-hidden', 'true');
+        badge.textContent = '!';
+        option.appendChild(badge);
+      }
       option.addEventListener('click', () => {
         if (i !== selectedVariantIndex) selectVariant(i, { animate: false });
       });
       variantPicker.appendChild(option);
     });
+    for (let p = 0; p < pendingVariantCount; p += 1) {
+      const placeholder = document.createElement('span');
+      placeholder.className = 'variant-option is-pending';
+      placeholder.setAttribute('role', 'img');
+      placeholder.setAttribute('aria-label', 'Another option is on its way');
+      const spinner = document.createElement('span');
+      spinner.className = 'variant-spinner';
+      spinner.setAttribute('aria-hidden', 'true');
+      placeholder.appendChild(spinner);
+      variantPicker.appendChild(placeholder);
+    }
   }
 
   function selectVariant(i, { animate }) {
@@ -1201,9 +1328,10 @@
     resultImageDataUrl = resultVariants[i];
     composedResultImage = null;
     resultPhoto.src = resultImageDataUrl;
+    updateIdentityNotice();
     saveError.textContent = savedVariantErrors[i] || '';
     saveError.hidden = !savedVariantErrors[i];
-    variantPicker.querySelectorAll('.variant-option').forEach((option, j) => {
+    variantPicker.querySelectorAll('button.variant-option').forEach((option, j) => {
       option.classList.toggle('is-selected', j === i);
       option.setAttribute('aria-checked', j === i ? 'true' : 'false');
     });
@@ -1440,6 +1568,11 @@
     resultImageDataUrl = null;
     composedResultImage = null;
     resultVariants = [];
+    resultVariantIds = [];
+    resultVariantIdentity = [];
+    pendingVariantCount = 0;
+    variantFollowToken += 1;
+    resultIdentityChecking.hidden = true;
     savedVariantUrls = [];
     savedVariantErrors = [];
     selectedVariantIndex = 0;
@@ -1478,6 +1611,7 @@
   // captured photo and the last-used prompt still populated and editable,
   // instead of forcing a full retake.
   function backToPromptScreen() {
+    variantFollowToken += 1;
     setGenerateBusy(false);
     promptError.hidden = true;
     capturedPhoto.src = capturedImageDataUrl || '';
@@ -1749,6 +1883,13 @@
       : 'Face identity check saved. Applies from the next photo.';
   });
 
+  adminImageSize.addEventListener('change', () => {
+    imageSize = parseImageSize(adminImageSize.value);
+    writeSetting(STORAGE_KEYS.imageSize, imageSize === DEFAULT_IMAGE_SIZE ? null : imageSize);
+    adminImageSize.value = imageSize;
+    adminImageSizeMessage.textContent = 'Photo quality saved. Applies from the next photo.';
+  });
+
   if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
     navigator.mediaDevices.addEventListener('devicechange', () => {
       if (!adminModal.hidden) refreshCameraList(false);
@@ -1764,6 +1905,8 @@
     adminCameraMessage.textContent = '';
     adminIdentity.value = identityLevel;
     adminIdentityMessage.textContent = '';
+    adminImageSize.value = imageSize;
+    adminImageSizeMessage.textContent = '';
     refreshCameraList(true);
     populateFramingFields();
     const sample = kioskConfig.samples.find((entry) => entry.after);

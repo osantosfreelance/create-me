@@ -310,6 +310,21 @@ async function resolveTarget(provider, model, rid) {
   };
 }
 
+// Output resolution for generated images. 2K keeps fine facial detail (a face
+// in a waist-up shot is only ~150px wide at 1K) and takes ~20s; 1K takes
+// ~15s. The operator picks per kiosk; IMAGE_SIZE sets the server default.
+const IMAGE_SIZES = ['1K', '2K'];
+const DEFAULT_IMAGE_SIZE = '2K';
+
+function parseImageSize(value) {
+  const size = typeof value === 'string' ? value.trim().toUpperCase() : '';
+  return IMAGE_SIZES.includes(size) ? size : null;
+}
+
+function resolveImageSize(requested) {
+  return parseImageSize(requested) || parseImageSize(process.env.IMAGE_SIZE) || DEFAULT_IMAGE_SIZE;
+}
+
 // Small, fast multimodal model for the identity guardrails (face detection
 // and the same-person check). Separate from the image model and overridable
 // per provider, since preview model ids get renamed.
@@ -422,7 +437,7 @@ async function verifyIdentity({ original, result, faceReference, stylized, reque
   return Math.max(0, Math.min(10, Math.round(score)));
 }
 
-async function generateImage({ imageBase64, mimeType, prompt, requestId, faceReference }) {
+async function generateImage({ imageBase64, mimeType, prompt, requestId, faceReference, imageSize }) {
   const rid = safeRequestId(requestId);
   const start = Date.now();
   const provider = resolveProvider();
@@ -448,14 +463,13 @@ async function generateImage({ imageBase64, mimeType, prompt, requestId, faceRef
     // imageConfig pins a square output to match the square capture and the
     // square frame the result is composed into — without it the model may
     // return a different aspect ratio (which then gets cropped, cutting into
-    // the subject). 2K rather than 1K: at 1K a face in a waist-up shot is only
-    // ~150px wide, too few pixels for the model to keep fine identity detail.
+    // the subject). Size: see resolveImageSize.
     generationConfig: {
       candidateCount: 1,
       thinkingConfig: { thinkingLevel: 'MINIMAL' },
       imageConfig: {
         aspectRatio: '1:1',
-        imageSize: '2K',
+        imageSize: resolveImageSize(imageSize),
       },
     },
     contents: [
@@ -614,4 +628,4 @@ async function generateImage({ imageBase64, mimeType, prompt, requestId, faceRef
   };
 }
 
-module.exports = { generateImage, detectFace, verifyIdentity, isConfigured };
+module.exports = { generateImage, detectFace, verifyIdentity, isConfigured, parseImageSize };

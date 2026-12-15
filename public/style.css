@@ -765,6 +765,72 @@ html.cursor-hidden * { cursor: none !important; }
   border-color: var(--accent);
   box-shadow: 0 0 0 3px rgba(124, 58, 237, 0.25);
 }
+.variant-option { position: relative; }
+.variant-option.is-flagged { border-color: #f59e0b; }
+.variant-flag {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #f59e0b;
+  color: #fff;
+  font-size: 0.8rem;
+  font-weight: 800;
+  line-height: 20px;
+  text-align: center;
+}
+.variant-option.is-pending {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: default;
+  border-style: dashed;
+}
+.variant-spinner {
+  width: 24px;
+  height: 24px;
+  border: 3px solid var(--border);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: spin 0.9s linear infinite;
+}
+
+.checking-text {
+  margin: 12px auto 0;
+  max-width: 320px;
+  color: var(--muted);
+  text-align: center;
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+.checking-text[hidden] { display: none; }
+.checking-bar {
+  display: block;
+  position: relative;
+  height: 4px;
+  margin-top: 8px;
+  border-radius: 2px;
+  background: var(--border);
+  overflow: hidden;
+}
+.checking-bar::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 40%;
+  border-radius: 2px;
+  background: var(--accent);
+  animation: checking-slide 1.2s ease-in-out infinite;
+}
+@keyframes checking-slide {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(250%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .checking-bar::after { animation: none; width: 100%; opacity: 0.5; }
+}
 
 /* ---------------------------------------------------------------------------
    Operator PIN pad and admin menu.

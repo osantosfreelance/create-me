@@ -13,23 +13,14 @@ function resolveIdentityLevel(value) {
 }
 
 /**
- * Picks which variants to show. `results` are { image, score } where score is
- * a number, or null when verification failed (fail open: never hide a photo
- * just because the checker itself errored).
- *  - Variants at/above minScore are kept, best first.
- *  - If none pass, every variant is returned best first with warning=true, so
- *    the attendee (already charged) still gets their photos.
+ * Turns a same-person score into the kiosk's verdict for one variant. Every
+ * variant is always shown; "warn" ones get a notice. A null score means the
+ * checker itself errored and is never flagged (fail open).
  */
-function selectVariants(results, minScore) {
-  const rank = (r) => (typeof r.score === 'number' ? r.score : -1);
-  const sorted = [...results].sort((a, b) => rank(b) - rank(a));
-  if (results.some((r) => typeof r.score !== 'number')) {
-    const passing = sorted.filter((r) => typeof r.score !== 'number' || r.score >= minScore);
-    return { selected: passing, warning: false };
-  }
-  const passing = sorted.filter((r) => r.score >= minScore);
-  if (passing.length) return { selected: passing, warning: false };
-  return { selected: sorted, warning: true };
+function identityVerdict(score, minScore) {
+  if (minScore === null) return 'off';
+  if (typeof score !== 'number') return 'unknown';
+  return score < minScore ? 'warn' : 'ok';
 }
 
-module.exports = { IDENTITY_LEVELS, DEFAULT_IDENTITY_LEVEL, resolveIdentityLevel, selectVariants };
+module.exports = { IDENTITY_LEVELS, DEFAULT_IDENTITY_LEVEL, resolveIdentityLevel, identityVerdict };
