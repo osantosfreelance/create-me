@@ -9,9 +9,9 @@
  *
  * The only things persisted (localStorage) are operator settings for this
  * device: the session code the operator unlocked the kiosk with, so attendees
- * never see the login screen, and the sound on/off preference. Both are
- * changed from the PIN-protected operator menu (5 quick taps on the top-left
- * corner).
+ * never see the login screen, the sound on/off preference, the chosen camera
+ * and whether it is mirrored. All are changed from the PIN-protected operator
+ * menu (5 quick taps on the top-left corner).
  */
 
 (() => {
@@ -25,7 +25,12 @@
     error: document.getElementById('screen-error'),
   };
 
-  const STORAGE_KEYS = { sessionCode: 'createMe.sessionCode', muted: 'createMe.muted' };
+  const STORAGE_KEYS = {
+    sessionCode: 'createMe.sessionCode',
+    muted: 'createMe.muted',
+    camera: 'createMe.camera',
+    mirror: 'createMe.mirror',
+  };
 
   function readSetting(key) {
     try {
@@ -125,6 +130,9 @@
   const btnAdminChangeSession = document.getElementById('btn-admin-change-session');
   const btnAdminFullscreen = document.getElementById('btn-admin-fullscreen');
   const btnAdminSound = document.getElementById('btn-admin-sound');
+  const adminCamera = document.getElementById('admin-camera');
+  const btnAdminMirror = document.getElementById('btn-admin-mirror');
+  const adminCameraMessage = document.getElementById('admin-camera-message');
   const adminFraming = document.getElementById('admin-framing');
   const adminPhotoScale = document.getElementById('admin-photo-scale');
   const adminPhotoOffset = document.getElementById('admin-photo-offset');
@@ -140,6 +148,12 @@
   // False while the attract/login screens are up, so a camera that finishes
   // starting after the kiosk went idle is shut straight back off.
   let cameraWanted = false;
+  // Operator-chosen camera ({ deviceId, label }) or null for "auto" (front).
+  let cameraChoice = cameraSelect.parseSaved(readSetting(STORAGE_KEYS.camera));
+  let cameraMirrored = readSetting(STORAGE_KEYS.mirror) !== '0';
+  // True when the chosen camera could not be opened and auto was used instead.
+  let cameraFellBack = false;
+  let cameraStartToken = 0;
   // In-memory only — never persisted to disk/localStorage.
   let capturedImageDataUrl = null;
   let resultImageDataUrl = null;
@@ -741,26 +755,10 @@
   // "ideal" (not "min") so any webcam still works.
   const CAMERA_RESOLUTION = { width: { ideal: 1920 }, height: { ideal: 1440 } };
 
-  // On iPad Safari a plain `facingMode: 'user'` is only a hint, and the tall
-  // resolution hint above outranks it — the back camera supports those modes
-  // better, so the kiosk ended up showing whatever the iPad was pointed at.
-  // Try increasingly permissive constraints, front camera first, and only
-  // fall back to "any camera" once a front-facing one has been ruled out.
-  function cameraConstraintCandidates() {
-    return [
-      { video: { facingMode: { exact: 'user' }, ...CAMERA_RESOLUTION }, audio: false },
-      { video: { facingMode: { exact: 'user' } }, audio: false },
-      { video: { facingMode: 'user', ...CAMERA_RESOLUTION }, audio: false },
-      { video: { facingMode: 'user' }, audio: false },
-      { video: CAMERA_RESOLUTION, audio: false },
-      { video: true, audio: false },
-    ];
-  }
-
   // Devices only expose labels/facingMode after permission has been granted,
   // so this runs as a post-check: if we still ended up on a rear camera, pick
   // a front-facing device explicitly by id and swap the stream.
-  async function preferFrontCameraDevice() {
+  async function preferFrontCameraDevice(token) {
     const track = mediaStream && mediaStream.getVideoTracks()[0];
     if (!track || !navigator.mediaDevices.enumerateDevices) return;
 
@@ -778,32 +776,92 @@
       video: { deviceId: { exact: front.deviceId }, ...CAMERA_RESOLUTION },
       audio: false,
     });
-    stopCamera();
-    if (!cameraWanted) {
+    if (!cameraWanted || token !== cameraStartToken) {
       stream.getTracks().forEach((t) => t.stop());
       return;
     }
+    stopCamera();
     mediaStream = stream;
     video.srcObject = stream;
   }
 
-  async function startCamera() {
+  async function listVideoDevices() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return [];
+    return (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput');
+  }
+
+  // Resolve the operator's chosen camera to a current device id. Safari can
+  // rotate ids, so a label match updates the saved setting.
+  async function chosenCameraId() {
+    if (!cameraChoice) return null;
+    try {
+      const match = cameraSelect.resolveSelection(cameraChoice, cameraSelect.listCameras(await listVideoDevices()));
+      if (match) {
+        if (match.deviceId !== cameraChoice.deviceId) saveCameraChoice(match);
+        return match.deviceId;
+      }
+    } catch {
+      // Fall through to the saved id.
+    }
+    return cameraChoice.deviceId;
+  }
+
+  function saveCameraChoice(choice) {
+    cameraChoice = choice ? { deviceId: choice.deviceId, label: choice.label } : null;
+    writeSetting(STORAGE_KEYS.camera, cameraChoice ? JSON.stringify(cameraChoice) : null);
+  }
+
+  function applyCameraMirror() {
+    video.classList.toggle('is-mirrored', cameraMirrored);
+  }
+
+  async function startCamera(retried = false) {
+    const token = ++cameraStartToken;
     cameraError.hidden = true;
     let lastError = null;
 
-    for (const constraints of cameraConstraintCandidates()) {
+    const deviceId = await chosenCameraId();
+    if (token !== cameraStartToken) return;
+    const chosen = deviceId ? cameraSelect.constraintCandidates(deviceId, CAMERA_RESOLUTION) : [];
+    // A chosen camera that is unplugged must not leave the kiosk without a picture.
+    const candidates = [...chosen, ...cameraSelect.constraintCandidates(null, CAMERA_RESOLUTION)];
+
+    for (const [index, constraints] of candidates.entries()) {
       try {
-        mediaStream = await navigator.mediaDevices.getUserMedia(constraints);
-        if (!cameraWanted) {
-          // The kiosk went idle while the camera was starting.
-          stopCamera();
+        const stream = await navigator.mediaDevices.getUserMedia(constraints);
+        if (!cameraWanted || token !== cameraStartToken) {
+          // The kiosk went idle (or another start superseded this one).
+          stream.getTracks().forEach((t) => t.stop());
           return;
         }
+        stopCamera();
+        mediaStream = stream;
         video.srcObject = mediaStream;
-        try {
-          await preferFrontCameraDevice();
-        } catch (err) {
-          // Keep the working stream rather than failing over a refinement.
+        cameraFellBack = Boolean(deviceId) && index >= chosen.length;
+        const track = stream.getVideoTracks()[0];
+        // Unplugging a capture card ends its track: fall back to another camera.
+        if (track) track.addEventListener('ended', () => { if (mediaStream === stream) restartCamera(); });
+        if (cameraFellBack && !retried) {
+          // Safari hides device ids/labels until a stream is open, so a rotated
+          // id could not be matched by label before. Now it can: retry once.
+          let freshId = null;
+          try {
+            freshId = await chosenCameraId();
+          } catch {
+            // Keep the fallback stream.
+          }
+          if (freshId && freshId !== deviceId && cameraWanted && token === cameraStartToken && mediaStream === stream) {
+            stopCamera();
+            startCamera(true);
+            return;
+          }
+        }
+        if (index >= chosen.length) {
+          try {
+            await preferFrontCameraDevice(token);
+          } catch (err) {
+            // Keep the working stream rather than failing over a refinement.
+          }
         }
         return;
       } catch (err) {
@@ -813,11 +871,19 @@
       }
     }
 
+    if (token !== cameraStartToken) return;
     cameraError.textContent =
       lastError && (lastError.name === 'NotAllowedError' || lastError.name === 'SecurityError')
         ? 'Camera access was blocked. Please allow camera permissions and reload the page.'
         : 'Could not access the camera. Please check permissions and reload the page.';
     cameraError.hidden = false;
+  }
+
+  function restartCamera() {
+    if (!mediaStream || !cameraWanted) return;
+    // iOS runs one capture session at a time: release the old camera first.
+    stopCamera();
+    startCamera();
   }
 
   function stopCamera() {
@@ -896,15 +962,17 @@
     canvas.width = cropSize;
     canvas.height = cropSize;
     const ctx = canvas.getContext('2d');
-    // The live preview is mirrored (see `transform: scaleX(-1)` on #video in
+    // The live preview is mirrored by default (see `video.is-mirrored` in
     // style.css) because a selfie view that moves the opposite way to the
     // subject is disorienting. Bake that mirror into the capture so the
     // mirrored image is the single source of truth from here on: what the
     // attendee framed is exactly what Gemini receives, what gets composed with
     // the frame, what is saved, and what the operator portal shows. Flipping
     // anywhere later would mirror any text Gemini renders into the image.
-    ctx.translate(cropSize, 0);
-    ctx.scale(-1, 1);
+    if (cameraMirrored) {
+      ctx.translate(cropSize, 0);
+      ctx.scale(-1, 1);
+    }
     ctx.drawImage(video, cropX, cropY, cropSize, cropSize, 0, 0, cropSize, cropSize);
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     capturedImageDataUrl = canvas.toDataURL('image/jpeg', 0.92);
@@ -1547,11 +1615,82 @@
     btnAdminFullscreen.hidden = !shell || !shell.canFullscreen();
     btnAdminFullscreen.textContent = shell && shell.isFullscreen() ? 'Exit fullscreen' : 'Enter fullscreen';
     btnAdminSound.textContent = `Sound: ${muted ? 'off' : 'on'}`;
+    btnAdminMirror.textContent = `Mirror camera: ${cameraMirrored ? 'on' : 'off'}`;
+  }
+
+  let adminCameras = [];
+  let cameraListToken = 0;
+
+  function renderCameraOptions() {
+    const option = (value, text) => {
+      const el = document.createElement('option');
+      el.value = value;
+      el.textContent = text;
+      adminCamera.appendChild(el);
+    };
+    adminCamera.replaceChildren();
+    option('', 'Auto (front camera)');
+    adminCameras.forEach((camera) => option(camera.deviceId, camera.label));
+    const match = cameraSelect.resolveSelection(cameraChoice, adminCameras);
+    if (cameraChoice && !match) option(cameraChoice.deviceId, `${cameraChoice.label || 'Saved camera'} (not connected)`);
+    adminCamera.value = match ? match.deviceId : cameraChoice ? cameraChoice.deviceId : '';
+    if (cameraFellBack) adminCameraMessage.textContent = 'Selected camera could not be opened — using the front camera.';
+    else if (!adminCameras.length) adminCameraMessage.textContent = 'No cameras found.';
+  }
+
+  async function refreshCameraList(unlockLabels) {
+    const token = ++cameraListToken;
+    let devices = [];
+    try {
+      devices = await listVideoDevices();
+      // Safari hides labels until a camera has been opened on this page; open
+      // one briefly so the operator sees "Front Camera" / "USB Capture" names.
+      if (unlockLabels && !mediaStream && !cameraWanted && devices.some((d) => !d.label || !d.deviceId)) {
+        const temp = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+        try {
+          devices = await listVideoDevices();
+        } finally {
+          temp.getTracks().forEach((t) => t.stop());
+        }
+      }
+    } catch (err) {
+      if (token === cameraListToken) adminCameraMessage.textContent = 'Could not list cameras. Check camera permissions.';
+    }
+    if (token !== cameraListToken || adminModal.hidden) return;
+    adminCameras = cameraSelect.listCameras(devices);
+    renderCameraOptions();
+  }
+
+  adminCamera.addEventListener('change', () => {
+    const camera = adminCameras.find((c) => c.deviceId === adminCamera.value);
+    if (!adminCamera.value) saveCameraChoice(null);
+    else if (camera) saveCameraChoice(camera);
+    cameraFellBack = false;
+    adminCameraMessage.textContent = 'Camera saved.';
+    restartCamera();
+  });
+
+  btnAdminMirror.addEventListener('click', () => {
+    cameraMirrored = !cameraMirrored;
+    writeSetting(STORAGE_KEYS.mirror, cameraMirrored ? null : '0');
+    applyCameraMirror();
+    updateAdminMenu();
+  });
+
+  if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
+    navigator.mediaDevices.addEventListener('devicechange', () => {
+      if (!adminModal.hidden) refreshCameraList(false);
+      // The chosen camera (e.g. a capture card) came back: switch to it, but
+      // never mid-countdown.
+      if (cameraFellBack && !countdownTimer) restartCamera();
+    });
   }
 
   async function openAdminMenu() {
     updateAdminMenu();
     adminModal.hidden = false;
+    adminCameraMessage.textContent = '';
+    refreshCameraList(true);
     populateFramingFields();
     const sample = kioskConfig.samples.find((entry) => entry.after);
     adminPreviewSample.hidden = true;
@@ -1690,6 +1829,7 @@
   window.addEventListener('beforeunload', stopCamera);
 
   // Init
+  applyCameraMirror();
   renderPresetChips();
   updatePromptCount();
   restoreSession();

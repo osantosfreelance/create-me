@@ -241,6 +241,12 @@
         <button id="btn-admin-credits" class="btn btn-secondary">Set remaining generations</button>
         <p id="admin-credits-message" role="status" class="admin-quota-message"></p>
       </div>
+      <div class="admin-quota">
+        <label for="admin-camera">Camera</label>
+        <select id="admin-camera"></select>
+        <button id="btn-admin-mirror" class="btn btn-secondary" type="button">Mirror camera: on</button>
+        <p id="admin-camera-message" role="status" class="admin-quota-message"></p>
+      </div>
       <form id="admin-framing" class="admin-quota">
         <div class="admin-framing-preview" aria-label="Framing preview">
           <div id="admin-preview-photo" class="admin-preview-photo"><img id="admin-preview-sample" alt="" hidden /></div>
@@ -274,6 +280,7 @@
   <script src="/kiosk.js"></script>
   <script src="/vendor/qrcode.js"></script>
   <script src="/framing.js"></script>
+  <script src="/camera-select.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

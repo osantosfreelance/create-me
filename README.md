@@ -91,13 +91,22 @@ touch laptop:
   attract screen requests fullscreen where the browser allows it.
 - **Operator menu.** Tap the **top-left corner 5 times within 3 seconds** to
   open a PIN pad. The correct PIN opens a menu with **Change session**,
-   **Remaining generations**, **Enter/Exit fullscreen**, and **Sound on/off**.
+   **Remaining generations**, **Camera**, **Mirror camera on/off**,
+   **Enter/Exit fullscreen**, and **Sound on/off**.
    The PIN comes from the `OPERATOR_PIN` environment variable (digits, up to 12) and is
   checked server-side, with rate limiting. **If `OPERATOR_PIN` is not set, the
   menu is disabled.** To change sessions you then have to clear the site data
    in the browser. The limit is saved per session and starts at zero. Each
    AI generation request reserves one count for both variants; at zero,
    the kiosk blocks new photos until an operator increases the count.
+- **Camera choice.** The operator menu's **Camera** dropdown lists **Auto
+  (front camera)** plus every camera the device reports — e.g. an iPad's
+  front and back cameras and a USB HDMI capture card (a DSLR/mirrorless via
+  HDMI). The choice is saved on the device (by id, falling back to the label)
+  and the list refreshes when a camera is plugged in or out. If the chosen
+  camera is missing, the kiosk uses the front camera and switches back when it
+  reappears. USB cameras in Safari need iPadOS 17+; on the camera, enable a
+  clean HDMI output so on-screen info does not end up in photos.
 - **iPad / iPhone.** Safari does not allow web pages to go fullscreen. Use
   **Guided Access** (Settings → Accessibility → Guided Access) to lock the
   device to the browser.
@@ -436,9 +445,11 @@ instance destroys its saved photos.
 
 ### Mirroring
 
-The live camera preview is mirrored, because a selfie view that moves the
-opposite way to the subject is disorienting. That mirror is **baked into the
-capture** in `takePhoto()`, so the mirrored image is the single source of
+The live camera preview is mirrored by default, because a selfie view that
+moves the opposite way to the subject is disorienting. Operators can turn this
+off per device with **Mirror camera** in the operator menu (e.g. for a camera
+whose image is already mirrored). The preview's mirror is **baked into the
+capture** in `captureFrame()`, so the captured image is the single source of
 truth from that point on: it is what Gemini receives, what gets composed with
 the photo frame, what is saved, and what the operator portal shows. The still
 images (`#captured-photo`, `#result-photo`) therefore must **not** carry a
@@ -653,6 +664,7 @@ public/
   style.css   - kiosk styling
   app.js      - attract loop, countdown capture, presets, variants and
                 before/after compare, save, idle reset, operator menu
+  camera-select.js - camera list / saved-choice matching for the operator menu
   kiosk.js    - kiosk hardening: no context menu/selection, cursor auto-hide,
                 wake lock, fullscreen helpers
   no-zoom.js  - locks both pages at 100% zoom (pinch / double-tap / ctrl-wheel)

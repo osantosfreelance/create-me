@@ -132,8 +132,9 @@ video, #captured-photo, #result-stack {
 
 /* Only the live preview is mirrored — a selfie view that moves the opposite
    way to the subject is disorienting. The capture itself is already mirrored
-   in takePhoto(), so the still images must NOT be flipped again here. */
-video {
+   in captureFrame(), so the still images must NOT be flipped again here.
+   Operators can turn mirroring off per device in the operator menu. */
+video.is-mirrored {
   transform: scaleX(-1);
 }
 
@@ -812,7 +813,8 @@ html.cursor-hidden * { cursor: none !important; }
   object-fit: cover;
 }
 .admin-quota label { margin: 0; }
-.admin-quota input {
+.admin-quota input,
+.admin-quota select {
   width: 100%;
   min-width: 0;
   padding: 8px 12px;

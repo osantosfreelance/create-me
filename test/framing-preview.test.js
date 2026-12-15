@@ -6,6 +6,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const vm = require('node:vm');
 const framing = require('../public/framing');
+const cameraSelect = require('../public/camera-select');
 
 test('operator preview uses draft geometry without saving or consuming credits', async () => {
   class Element {
@@ -18,6 +19,8 @@ test('operator preview uses draft geometry without saving or consuming credits',
       this.value = '';
     }
     get valueAsNumber() { return this.value === '' ? NaN : Number(this.value); }
+    appendChild() {}
+    replaceChildren() {}
     addEventListener(type, callback) { (this.listeners[type] ||= []).push(callback); }
     removeAttribute(name) { delete this[name]; }
     setAttribute(name, value) { this[name] = value; }
@@ -38,6 +41,8 @@ test('operator preview uses draft geometry without saving or consuming credits',
     window: { localStorage: { getItem: () => null }, addEventListener() {} },
     console,
     photoFraming: framing,
+    cameraSelect,
+    navigator: {},
     getComputedStyle: () => ({ marginBottom: '0' }),
     setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {}, cancelAnimationFrame() {},
     fetch: async (url, options) => {

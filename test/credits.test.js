@@ -330,6 +330,8 @@ test('variant save reuses each photo URL and QR after switching', async (t) => {
     console,
     variants,
     photoFraming: require('../public/framing'),
+    cameraSelect: require('../public/camera-select'),
+    navigator: {},
     Image: class { set src(value) { this.onerror(); } },
     getComputedStyle: () => ({ marginBottom: '0' }),
     setTimeout: () => 1,
