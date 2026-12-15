@@ -7,6 +7,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const framing = require('../public/framing');
 const cameraSelect = require('../public/camera-select');
+const faceCrop = require('../public/face-crop');
 
 test('operator preview uses draft geometry without saving or consuming credits', async () => {
   class Element {
@@ -42,6 +43,7 @@ test('operator preview uses draft geometry without saving or consuming credits',
     console,
     photoFraming: framing,
     cameraSelect,
+    faceCrop,
     navigator: {},
     getComputedStyle: () => ({ marginBottom: '0' }),
     setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {}, cancelAnimationFrame() {},

@@ -4,14 +4,15 @@
  * create-me kiosk frontend.
  * All attendee state (captured photo, prompt, result) lives only in memory (JS
  * variables / DOM), never written to localStorage/sessionStorage/cookies, and
- * is cleared on "Cancel" or after an idle timeout so nothing lingers for the
+ * is cleared on "Start over" or after an idle timeout so nothing lingers for the
  * next attendee.
  *
  * The only things persisted (localStorage) are operator settings for this
  * device: the session code the operator unlocked the kiosk with, so attendees
  * never see the login screen, the sound on/off preference, the chosen camera
- * and whether it is mirrored. All are changed from the PIN-protected operator
- * menu (5 quick taps on the top-left corner).
+ * and whether it is mirrored, and the face identity check level. All are
+ * changed from the PIN-protected operator menu (5 quick taps on the top-left
+ * corner).
  */
 
 (() => {
@@ -30,6 +31,7 @@
     muted: 'createMe.muted',
     camera: 'createMe.camera',
     mirror: 'createMe.mirror',
+    identity: 'createMe.identityCheck',
   };
 
   function readSetting(key) {
@@ -133,6 +135,9 @@
   const adminCamera = document.getElementById('admin-camera');
   const btnAdminMirror = document.getElementById('btn-admin-mirror');
   const adminCameraMessage = document.getElementById('admin-camera-message');
+  const adminIdentity = document.getElementById('admin-identity');
+  const adminIdentityMessage = document.getElementById('admin-identity-message');
+  const resultIdentityWarning = document.getElementById('result-identity-warning');
   const adminFraming = document.getElementById('admin-framing');
   const adminPhotoScale = document.getElementById('admin-photo-scale');
   const adminPhotoOffset = document.getElementById('admin-photo-offset');
@@ -154,6 +159,12 @@
   // True when the chosen camera could not be opened and auto was used instead.
   let cameraFellBack = false;
   let cameraStartToken = 0;
+  // Face identity check strictness ("off" skips detection and grading).
+  let identityLevel = faceCrop.parseLevel(readSetting(STORAGE_KEYS.identity));
+  // Close-up of the attendee's face, cropped in the background right after
+  // capture; resolves to { base64, mimeType } or null. In-memory only.
+  let faceReferencePromise = null;
+  let faceReferenceToken = 0;
   // In-memory only — never persisted to disk/localStorage.
   let capturedImageDataUrl = null;
   let resultImageDataUrl = null;
@@ -166,7 +177,7 @@
   let selectedPresetId = null;
   let generationInFlight = false;
   // Bumped by startOver(): a generation that resolves after the attendee has
-  // gone (idle reset / Cancel) must not pop its result onto the next person's screen.
+  // gone (idle reset / Start over) must not pop its result onto the next person's screen.
   let generationToken = 0;
 
   // Speech-to-text
@@ -977,6 +988,47 @@
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     capturedImageDataUrl = canvas.toDataURL('image/jpeg', 0.92);
     capturedPhoto.src = capturedImageDataUrl;
+    startFaceReference(canvas, capturedImageDataUrl);
+  }
+
+  // Asks the server where the face is (while the attendee picks a style) and
+  // crops a close-up from the capture canvas, sent with the generate request
+  // as an identity reference. Best-effort: any failure just means no close-up.
+  function startFaceReference(canvas, dataUrl) {
+    faceReferenceToken += 1;
+    faceReferencePromise = null;
+    if (identityLevel === 'off' || !currentSessionCode) return;
+    const token = faceReferenceToken;
+    const { mimeType, base64 } = dataUrlToParts(dataUrl);
+    faceReferencePromise = fetch('/api/face-box', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Session-Code': currentSessionCode },
+      body: JSON.stringify({ imageBase64: base64, mimeType, sessionCode: currentSessionCode }),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (token !== faceReferenceToken || !data) return null;
+        const rect = faceCrop.cropRect(data.box, canvas.width, canvas.height);
+        if (!rect) return null;
+        const crop = document.createElement('canvas');
+        crop.width = rect.outputSize;
+        crop.height = rect.outputSize;
+        crop.getContext('2d').drawImage(canvas, rect.x, rect.y, rect.size, rect.size, 0, 0, rect.outputSize, rect.outputSize);
+        const parts = dataUrlToParts(crop.toDataURL('image/jpeg', 0.92));
+        return { base64: parts.base64, mimeType: parts.mimeType };
+      })
+      .catch(() => null);
+  }
+
+  // Waits a little for the face close-up if it is still being prepared.
+  const FACE_REFERENCE_WAIT_MS = 1500;
+  function awaitFaceReference() {
+    if (!faceReferencePromise) return Promise.resolve(null);
+    const token = faceReferenceToken;
+    return Promise.race([
+      faceReferencePromise,
+      new Promise((resolve) => setTimeout(() => resolve(null), FACE_REFERENCE_WAIT_MS)),
+    ]).then((ref) => (token === faceReferenceToken ? ref : null));
   }
 
   function showPromptForCapture() {
@@ -1050,6 +1102,8 @@
     const token = generationToken;
 
     try {
+      const faceReference = identityLevel === 'off' ? null : await awaitFaceReference();
+      if (token !== generationToken) return;
       const res = await fetch('/api/generate', {
         method: 'POST',
         headers: {
@@ -1063,6 +1117,9 @@
           prompt,
           presetId: preset ? preset.id : undefined,
           sessionCode: currentSessionCode,
+          identityCheck: identityLevel,
+          faceImageBase64: faceReference ? faceReference.base64 : undefined,
+          faceMimeType: faceReference ? faceReference.mimeType : undefined,
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -1078,7 +1135,7 @@
       if (!images.length) throw new Error('The AI did not return an image. Please try again.');
 
       saveReceipt = data.saveReceipt;
-      showResult(images, { compare: true });
+      showResult(images, { compare: true, identityWarning: data.identityWarning === true });
     } catch (err) {
       if (token !== generationToken) return;
       fatalErrorText.textContent = err.message || 'Something went wrong. Please try again.';
@@ -1097,12 +1154,13 @@
   let revealFrame = null;
   let compareDragging = false;
 
-  function showResult(images, { compare }) {
+  function showResult(images, { compare, identityWarning = false }) {
     resultVariants = images;
     savedVariantUrls = [];
     savedVariantErrors = [];
     btnSave.disabled = false;
     compareEnabled = compare;
+    resultIdentityWarning.hidden = !identityWarning;
     renderVariantPicker();
 
     const hasVariants = images.length > 1;
@@ -1346,7 +1404,9 @@
       ctx.drawImage(wm, canvas.width - wmW - pad, canvas.height - wmH - pad, wmW, wmH);
     }
 
-    return canvas.toDataURL('image/png');
+    // JPEG, not PNG: results are 2K, and a lossless 2048² photo can exceed
+    // the 10MB save limit. The composed image is fully opaque anyway.
+    return canvas.toDataURL('image/jpeg', 0.92);
   }
 
   async function getComposedResultImage() {
@@ -1373,6 +1433,9 @@
   function clearAttendeeState() {
     generationToken += 1;
     capturedImageDataUrl = null;
+    faceReferenceToken += 1;
+    faceReferencePromise = null;
+    resultIdentityWarning.hidden = true;
     saveReceipt = null;
     resultImageDataUrl = null;
     composedResultImage = null;
@@ -1410,7 +1473,7 @@
     enterAttract();
   }
 
-  // Used by both "Back to Edit" (generation failure) and "Back"
+  // Used by both "Back to Edit" (generation failure) and "Change style"
   // (unsatisfying result): returns to the prompt screen with the same
   // captured photo and the last-used prompt still populated and editable,
   // instead of forcing a full retake.
@@ -1677,6 +1740,15 @@
     updateAdminMenu();
   });
 
+  adminIdentity.addEventListener('change', () => {
+    identityLevel = faceCrop.parseLevel(adminIdentity.value);
+    writeSetting(STORAGE_KEYS.identity, identityLevel === faceCrop.DEFAULT_LEVEL ? null : identityLevel);
+    adminIdentity.value = identityLevel;
+    adminIdentityMessage.textContent = identityLevel === 'off'
+      ? 'Face identity check turned off.'
+      : 'Face identity check saved. Applies from the next photo.';
+  });
+
   if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
     navigator.mediaDevices.addEventListener('devicechange', () => {
       if (!adminModal.hidden) refreshCameraList(false);
@@ -1690,6 +1762,8 @@
     updateAdminMenu();
     adminModal.hidden = false;
     adminCameraMessage.textContent = '';
+    adminIdentity.value = identityLevel;
+    adminIdentityMessage.textContent = '';
     refreshCameraList(true);
     populateFramingFields();
     const sample = kioskConfig.samples.find((entry) => entry.after);

@@ -133,7 +133,7 @@
         <h1>CREATE ME</h1>
       </header>
       <div class="spinner" aria-label="Generating"></div>
-      <p>Generating your image&hellip; this can take up to 15 seconds.</p>
+      <p>Generating your image&hellip; this can take up to 30 seconds.</p>
     </section>
 
     <!-- Screen 4: Result -->
@@ -157,10 +157,13 @@
         <div id="variant-picker" class="variant-picker" role="radiogroup" aria-label="Pick your favourite"></div>
       </div>
       <div class="controls">
-        <button id="btn-regenerate" class="btn btn-secondary">Back</button>
-        <button id="btn-start-over" class="btn btn-secondary">Cancel</button>
+        <button id="btn-regenerate" class="btn btn-secondary">Change style</button>
+        <button id="btn-start-over" class="btn btn-ghost">Start over</button>
         <button id="btn-save" class="btn btn-primary">Save</button>
       </div>
+      <p id="result-identity-warning" class="notice-text" role="status" hidden>
+        Heads up: the AI may have changed how you look. If this doesn&rsquo;t look like you, tap &ldquo;Change style&rdquo; to try again.
+      </p>
       <p id="save-error" class="error-text" hidden></p>
     </section>
 
@@ -172,7 +175,7 @@
       <p class="error-text" id="fatal-error-text">Something went wrong.</p>
       <div class="controls">
         <button id="btn-error-back" class="btn btn-primary">Back to Edit</button>
-        <button id="btn-error-start-over" class="btn btn-secondary">Start Over</button>
+        <button id="btn-error-start-over" class="btn btn-ghost">Start over</button>
       </div>
     </section>
   </main>
@@ -247,6 +250,18 @@
         <button id="btn-admin-mirror" class="btn btn-secondary" type="button">Mirror camera: on</button>
         <p id="admin-camera-message" role="status" class="admin-quota-message"></p>
       </div>
+      <div class="admin-quota">
+        <label for="admin-identity">Face identity check</label>
+        <select id="admin-identity">
+          <option value="off">Off</option>
+          <option value="lenient">On &mdash; lenient</option>
+          <option value="balanced">On &mdash; balanced (recommended)</option>
+          <option value="strict">On &mdash; strict</option>
+        </select>
+        <p class="admin-quota-message">Finds the attendee&rsquo;s face, sends a close-up as an identity reference and has AI grade every result for &ldquo;same person&rdquo;. Results that fail are hidden (or shown with a notice if all fail). Stricter hides more.</p>
+        <p class="admin-warning">&#9888; Adds extra AI calls per photo (higher cost) and about 3&ndash;6 seconds of waiting.</p>
+        <p id="admin-identity-message" role="status" class="admin-quota-message"></p>
+      </div>
       <form id="admin-framing" class="admin-quota">
         <div class="admin-framing-preview" aria-label="Framing preview">
           <div id="admin-preview-photo" class="admin-preview-photo"><img id="admin-preview-sample" alt="" hidden /></div>
@@ -281,6 +296,7 @@
   <script src="/vendor/qrcode.js"></script>
   <script src="/framing.js"></script>
   <script src="/camera-select.js"></script>
+  <script src="/face-crop.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

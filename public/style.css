@@ -192,6 +192,16 @@ video.is-mirrored {
   box-shadow: 0 4px 14px rgba(30, 41, 59,0.25);
 }
 .btn-secondary:hover:not(:disabled) { background: var(--primary-dark); }
+/* Low-emphasis action (e.g. "Start over"), visually distinct from the
+   navigation/primary buttons so it isn't mistaken for "go back". */
+.btn-ghost {
+  background: transparent;
+  color: var(--primary);
+  border: 2px solid var(--border);
+  padding: 10px 26px;
+  box-shadow: none;
+}
+.btn-ghost:hover:not(:disabled) { background: var(--surface); }
 
 label {
   align-self: flex-start;
@@ -262,6 +272,17 @@ textarea:focus { border-color: var(--accent); }
   color: #c0392b;
   margin-top: 12px;
   text-align: center;
+  font-weight: 600;
+}
+
+.notice-text {
+  margin: 12px 0 0;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: #fef3c7;
+  color: #92400e;
+  text-align: center;
+  font-size: 0.9rem;
   font-weight: 600;
 }
 
@@ -829,6 +850,12 @@ html.cursor-hidden * { cursor: none !important; }
   color: var(--muted);
   font-size: 0.85rem;
   overflow-wrap: anywhere;
+}
+.admin-warning {
+  margin: 0;
+  color: #b45309;
+  font-size: 0.85rem;
+  font-weight: 600;
 }
 
 .admin-actions {

@@ -20,8 +20,9 @@ const http = require('http');
 const https = require('https');
 const helmet = require('helmet');
 const rateLimit = require('express-rate-limit');
-const { generateImage, isConfigured } = require('./gemini');
-const { validatePrompt, validateImage } = require('./guardrails');
+const { generateImage, detectFace, verifyIdentity, isConfigured } = require('./gemini');
+const { validatePrompt, validateImage, analyzePrompt } = require('./guardrails');
+const { IDENTITY_LEVELS, resolveIdentityLevel, selectVariants } = require('./identity');
 const storage = require('./storage');
 const credits = require('./credits');
 const saveReceipts = new Map();
@@ -304,19 +305,34 @@ function buildPrompt(assetIndex, presetId, freeText) {
 app.post('/api/generate', generateLimiter, sessionCodeMiddleware, async (req, res) => {
   const opStart = Date.now();
   try {
-    const { imageBase64, mimeType, prompt, presetId } = req.body || {};
+    const { imageBase64, mimeType, prompt, presetId, faceImageBase64, faceMimeType, identityCheck } = req.body || {};
     const { assetIndex, sessionCode } = resolveSession(req);
     const promptChars = typeof prompt === 'string' ? prompt.length : 0;
     const imageBytesApprox = typeof imageBase64 === 'string' ? Math.floor((imageBase64.length * 3) / 4) : 0;
+    const identityLevel = resolveIdentityLevel(identityCheck);
 
     console.log(
-      `[${req.requestId}] generate:start mime=${String(mimeType || '').toLowerCase() || 'unknown'} promptChars=${promptChars} preset=${typeof presetId === 'string' && presetId ? 'yes' : 'no'} imageBytesApprox=${imageBytesApprox}`
+      `[${req.requestId}] generate:start mime=${String(mimeType || '').toLowerCase() || 'unknown'} promptChars=${promptChars} preset=${typeof presetId === 'string' && presetId ? 'yes' : 'no'} imageBytesApprox=${imageBytesApprox} identity=${identityLevel || 'invalid'} faceRef=${faceImageBase64 ? 'yes' : 'no'}`
     );
 
     const imageCheck = validateImage(mimeType, imageBase64);
     if (!imageCheck.ok) {
       console.warn(`[${req.requestId}] generate:reject image validation failed: ${imageCheck.error}`);
       return res.status(400).json({ error: imageCheck.error });
+    }
+
+    if (!identityLevel) return res.status(400).json({ error: 'Invalid identity check setting.' });
+
+    // The face close-up is an optional identity reference cropped by the
+    // kiosk from the same capture; only used when the identity check is on.
+    let faceReference = null;
+    if (faceImageBase64 !== undefined && faceImageBase64 !== null && faceImageBase64 !== '' && IDENTITY_LEVELS[identityLevel] !== null) {
+      const faceCheck = validateImage(faceMimeType, faceImageBase64);
+      if (!faceCheck.ok) {
+        console.warn(`[${req.requestId}] generate:reject face image validation failed: ${faceCheck.error}`);
+        return res.status(400).json({ error: faceCheck.error });
+      }
+      faceReference = { imageBase64: faceImageBase64, mimeType: faceMimeType.toLowerCase() };
     }
 
     const promptCheck = buildPrompt(assetIndex, presetId, prompt);
@@ -337,34 +353,78 @@ app.post('/api/generate', generateLimiter, sessionCodeMiddleware, async (req, re
     // Variants run in parallel so the attendee waits for the slowest one, not
     // the sum. One failed variant (e.g. a safety block on just that sample)
     // shouldn't cost the attendee the other, so only fail if all of them do.
+    // With the identity check on, each variant is scored for "same person" as
+    // soon as it is generated; a checker error scores null (fail open).
+    const minScore = IDENTITY_LEVELS[identityLevel];
+    const { stylized } = analyzePrompt(promptCheck.prompt);
+    const original = { imageBase64, mimeType: mimeType.toLowerCase() };
     const settled = await Promise.allSettled(
-      Array.from({ length: VARIANT_COUNT }, (_, i) =>
-        generateImage({
-          imageBase64,
-          mimeType: mimeType.toLowerCase(),
+      Array.from({ length: VARIANT_COUNT }, async (_, i) => {
+        const variantId = `${req.requestId}#${i + 1}`;
+        const image = await generateImage({
+          ...original,
           prompt: promptCheck.prompt,
-          requestId: `${req.requestId}#${i + 1}`,
-        })
-      )
+          requestId: variantId,
+          faceReference,
+        });
+        if (minScore === null) return { image, score: null };
+        let score = null;
+        try {
+          score = await verifyIdentity({ original, result: image, faceReference, stylized, requestId: variantId });
+          console.log(`[${variantId}] identity:score=${score} min=${minScore}`);
+        } catch (err) {
+          console.warn(`[${variantId}] identity:check-failed`, err.message);
+        }
+        return { image, score };
+      })
     );
-    const images = settled.filter((s) => s.status === 'fulfilled').map((s) => s.value);
-    if (!images.length) throw settled[0].reason;
+    const results = settled.filter((s) => s.status === 'fulfilled').map((s) => s.value);
+    if (!results.length) throw settled[0].reason;
+    const { selected, warning } = minScore === null
+      ? { selected: results, warning: false }
+      : selectVariants(results, minScore);
+    const images = selected.map((r) => r.image);
 
     const resultBytesApprox = images.reduce((sum, img) => sum + Math.floor((img.imageBase64.length * 3) / 4), 0);
     console.log(
-      `[${req.requestId}] generate:success variants=${images.length}/${VARIANT_COUNT} imageBytesApprox=${resultBytesApprox} totalMs=${Date.now() - opStart}`
+      `[${req.requestId}] generate:success variants=${images.length}/${VARIANT_COUNT} identityWarning=${warning} imageBytesApprox=${resultBytesApprox} totalMs=${Date.now() - opStart}`
     );
 
     const receipt = crypto.randomBytes(32).toString('hex');
     const now = Date.now();
     for (const [token, entry] of saveReceipts) if (entry.expires < now) saveReceipts.delete(token);
     saveReceipts.set(receipt, { sessionCode, expires: now + 30 * 60 * 1000, remaining: images.length });
-    res.json({ images, remaining, saveReceipt: receipt });
+    res.json({ images, remaining, saveReceipt: receipt, identityWarning: warning });
   } catch (err) {
     // Never log err.request/response bodies here — they may contain image data.
     console.error(`[${req.requestId}] generate:failed`, err.message);
     const status = err.statusCode || 502;
     res.status(status).json({ error: err.publicMessage || 'Image generation failed. Please try again.' });
+  }
+});
+
+// Locates the attendee's face in the capture so the kiosk can crop a close-up
+// identity reference while they pick a style. Only called when the identity
+// check is on; free for the attendee (no credit), but rate-limited because it
+// is a model call.
+const faceBoxLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 12,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many requests. Please wait a moment and try again.' },
+});
+
+app.post('/api/face-box', faceBoxLimiter, sessionCodeMiddleware, async (req, res) => {
+  try {
+    const { imageBase64, mimeType } = req.body || {};
+    const imageCheck = validateImage(mimeType, imageBase64);
+    if (!imageCheck.ok) return res.status(400).json({ error: imageCheck.error });
+    const box = await detectFace({ imageBase64, mimeType: mimeType.toLowerCase(), requestId: req.requestId });
+    res.json({ box });
+  } catch (err) {
+    console.warn(`[${req.requestId}] face-box:failed`, err.message);
+    res.status(err.statusCode || 502).json({ error: 'Face detection failed.' });
   }
 });
 

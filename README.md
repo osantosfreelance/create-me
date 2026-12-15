@@ -14,7 +14,7 @@ their photo — which they can save on the spot.
   [AWS Lightsail](#deploying-to-aws-lightsail) instance.
 - **Privacy:** no prompts and no image bytes are ever logged, and photos pass
   through memory for the duration of a request / browser tab only, cleared on
-  "Cancel" or after 90 seconds of inactivity. The one exception is the
+  "Start over" or after 90 seconds of inactivity. The one exception is the
   opt-in **Save** button (see below): a saved photo *is* written to durable
   storage so an operator can retrieve it later via a QR code. The kiosk also
   remembers the **session code** in the browser's `localStorage` so attendees
@@ -91,7 +91,8 @@ touch laptop:
   attract screen requests fullscreen where the browser allows it.
 - **Operator menu.** Tap the **top-left corner 5 times within 3 seconds** to
   open a PIN pad. The correct PIN opens a menu with **Change session**,
-   **Remaining generations**, **Camera**, **Mirror camera on/off**,
+   **Remaining generations**, **Camera**, **Mirror camera on/off**, **Face identity check**
+   (off / lenient / balanced / strict — adds cost and ~3–6s per photo),
    **Enter/Exit fullscreen**, and **Sound on/off**.
    The PIN comes from the `OPERATOR_PIN` environment variable (digits, up to 12) and is
   checked server-side, with rate limiting. **If `OPERATOR_PIN` is not set, the
@@ -437,8 +438,8 @@ instance destroys its saved photos.
 3. **Loading** — backend calls the configured image provider server-side,
    generating two variants in parallel. Credentials never reach the browser.
 4. **Result** — a before/after wipe reveals the AI version; the attendee picks
-   one of the two variants and can drag across the photo to compare. "Back"
-   returns to the prompt to tweak and regenerate, "Cancel" starts over and
+   one of the two variants and can drag across the photo to compare. "Change style"
+   returns to the prompt to tweak and regenerate, "Start over" starts over and
    "Save" persists the chosen variant and shows a QR code.
 5. After 75 seconds of inactivity a "Still there?" countdown appears; at 90
    seconds the kiosk clears everything and returns to the attract screen.
@@ -529,14 +530,16 @@ something the model guarantees on its own. Several things work together in
 - **Capture resolution matters more than it looks.** The square centre crop
   discards everything outside `min(width, height)`, so the camera is asked for
   1920x1440. The less facial detail the model receives, the more it invents.
-- **`thinkingLevel: "minimal"`** is the main latency lever — the default
-  thinking budget was responsible for ~18s generations, and these edits need
-  no deep reasoning. `imageConfig` pins a square 1K output so the result
-  matches the square frame without being cropped into (and avoids slower,
-  costlier 2K/4K).
-- **Self-healing config.** `thinkingLevel`/`imageConfig` are newer fields that
+- **Minimal thinking** (`thinkingConfig: { thinkingLevel: "MINIMAL" }`) is the
+  main latency lever — the default thinking budget was responsible for ~18s
+  generations (~28s at 2K), and these edits need no deep reasoning.
+  `imageConfig` pins a square **2K** output so the result matches the square
+  frame without being cropped into; 2K (rather than 1K) gives the face enough
+  pixels to keep fine identity detail, at about the same latency as 1K with
+  default thinking.
+- **Self-healing config.** `thinkingConfig`/`imageConfig` are newer fields that
   some model/API-version combinations reject outright with a 400
-  (`Unknown name "thinkingLevel" at 'generation_config'`). When that happens
+  (`Unknown name "thinking_config" at 'generation_config'`). When that happens
   the request is retried with **only the rejected field removed** — so an
   unsupported latency hint doesn't also cost the supported aspect-ratio
   pinning — and the rejection is remembered per model+location, so only the
@@ -544,10 +547,20 @@ something the model guarantees on its own. Several things work together in
   `vertex:dropping-unsupported-config` in the logs. A 400 that isn't about
   these optional fields is never retried.
 
-  > As of writing, Vertex's `v1` endpoint rejects `thinkingLevel` but accepts
-  > `imageConfig`, so generations run with the square-1K pinning and the
-  > default thinking budget. If a future API version accepts it, the latency
-  > improvement applies automatically with no code change.
+- **Face identity check (operator setting, default "balanced").** Right after
+  the photo is taken the kiosk asks a small model (`gemini-3-flash-preview`,
+  override with `VERTEX_CHECK_MODEL` / `GEMINI_CHECK_MODEL`) where the face is
+  and crops a close-up, which is sent with the photo as an identity reference.
+  Every generated variant is then graded 0–10 for "same person" (permanent
+  facial structure only — hair, makeup, outfit and art style are ignored).
+  Variants below the threshold (lenient 5 / balanced 6 / strict 7) are hidden;
+  if every variant fails, all are shown best-first with a notice suggesting
+  "Change style". A grading error never hides a photo. This adds ~3 extra
+  model calls per photo and ~3–6s of waiting, so it can be turned off in the
+  operator menu.
+- **Same framing.** The model is told to keep each person at the same size and
+  position — zooming out shrinks the face and loses likeness; fitting the
+  photo into the frame is done afterwards by the operator framing setting.
 
 If faces still drift after this, the remaining options are **Nano Banana Pro**
 (higher fidelity, slower/pricier) or compositing the original face region back
@@ -594,7 +607,7 @@ bypassed by tampering with the browser):
   changes are allowed, but must be layered on top of the same underlying
   face and body rather than a regenerated/different-looking one. This is a
   model-level instruction, not a hard guarantee — image models can still
-  drift on an individual generation, so "Back" (return to the prompt and
+  drift on an individual generation, so "Change style" (return to the prompt and
   regenerate) is offered in the UI.
 - **Rate limiting:** `/api/generate` is capped per-IP (6/min) since it's the
   only endpoint that costs money and can be abused; a looser global limiter

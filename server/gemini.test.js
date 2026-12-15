@@ -17,12 +17,12 @@ GoogleAuth.prototype.getClient = async () => {
   return { getAccessToken: async () => ({ token: 'fake-token' }) };
 };
 GoogleAuth.prototype.getProjectId = async () => 'fake-project';
-const { generateImage, isConfigured } = require('./gemini');
+const { generateImage, detectFace, verifyIdentity, isConfigured } = require('./gemini');
 const input = { imageBase64: 'fake-image', mimeType: 'image/png', prompt: 'blue background' };
 const image = { candidates: [{ content: { parts: [{ inlineData: { data: 'result', mimeType: 'image/png' } }] } }] };
 
 function reset() {
-  for (const key of ['IMAGE_PROVIDER', 'GEMINI_API_KEY', 'GEMINI_API_KEY_FILE', 'GEMINI_IMAGE_MODEL', 'VERTEX_IMAGE_MODEL', 'VERTEX_PROJECT_ID', 'VERTEX_LOCATION']) delete process.env[key];
+  for (const key of ['IMAGE_PROVIDER', 'GEMINI_API_KEY', 'GEMINI_API_KEY_FILE', 'GEMINI_IMAGE_MODEL', 'VERTEX_IMAGE_MODEL', 'VERTEX_PROJECT_ID', 'VERTEX_LOCATION', 'VERTEX_CHECK_MODEL', 'GEMINI_CHECK_MODEL']) delete process.env[key];
   authCalls = 0;
 }
 
@@ -49,7 +49,7 @@ test('default Vertex uses ADC, endpoint and original generation configuration', 
   assert.match(call.url, /^https:\/\/aiplatform\.googleapis\.com\/v1\/projects\/vertex-project\/locations\/global\/publishers\/google\/models\/gemini-nano-banana-2\.1:generateContent$/);
   assert.equal(call.headers.Authorization, 'Bearer fake-token');
   const body = JSON.parse(call.body);
-  assert.equal(body.generationConfig.thinkingLevel, 'minimal');
+  assert.deepEqual(body.generationConfig.thinkingConfig, { thinkingLevel: 'MINIMAL' });
   assert.equal(body.safetySettings.length, 4);
   assert.equal(body.contents[0].parts[1].inlineData.data, 'fake-image');
 });
@@ -197,4 +197,54 @@ test('safety, status mapping, partial failures and redaction', async () => {
   } finally {
     console.error = originalError;
   }
+});
+
+test('2K output and optional face close-up sent after the photo', async () => {
+  reset();
+  process.env.VERTEX_PROJECT_ID = 'vertex-project';
+  let body;
+  global.fetch = async (url, options) => { body = JSON.parse(options.body); return response(200, image); };
+  await generateImage(input);
+  assert.equal(body.generationConfig.imageConfig.imageSize, '2K');
+  assert.equal(body.contents[0].parts.length, 3);
+  await generateImage({ ...input, faceReference: { imageBase64: 'face-crop', mimeType: 'image/jpeg' } });
+  const parts = body.contents[0].parts;
+  assert.equal(parts[1].inlineData.data, 'fake-image');
+  assert.equal(parts[3].inlineData.data, 'face-crop');
+  assert.match(parts[4].text, /close-up/);
+});
+
+function jsonAnswer(obj) {
+  return response(200, { candidates: [{ content: { parts: [{ text: JSON.stringify(obj) }] } }] });
+}
+
+test('detectFace normalises the box and rejects unusable answers', async () => {
+  reset();
+  process.env.VERTEX_PROJECT_ID = 'vertex-project';
+  let call;
+  global.fetch = async (url, options) => { call = { url, body: JSON.parse(options.body) }; return jsonAnswer({ found: true, box_2d: [100, 200, 500, 600] }); };
+  assert.deepEqual(await detectFace(input), { top: 0.1, left: 0.2, bottom: 0.5, right: 0.6 });
+  assert.match(call.url, /models\/gemini-3-flash-preview:generateContent$/);
+  assert.equal(call.body.generationConfig.responseMimeType, 'application/json');
+  for (const answer of [{ found: false }, { found: true, box_2d: [1, 2, 3] }, { found: true, box_2d: [0, 0, 5, 2000] }]) {
+    global.fetch = async () => jsonAnswer(answer);
+    assert.equal(await detectFace(input), null);
+  }
+  process.env.VERTEX_CHECK_MODEL = 'custom-check';
+  global.fetch = async (url) => { assert.match(url, /models\/custom-check:/); return jsonAnswer({ found: false }); };
+  await detectFace(input);
+});
+
+test('verifyIdentity clamps the score and throws on bad answers', async () => {
+  reset();
+  process.env.VERTEX_PROJECT_ID = 'vertex-project';
+  const args = { original: input, result: { imageBase64: 'out', mimeType: 'image/png' }, stylized: false };
+  global.fetch = async () => jsonAnswer({ score: 7 });
+  assert.equal(await verifyIdentity(args), 7);
+  global.fetch = async () => jsonAnswer({ score: 42 });
+  assert.equal(await verifyIdentity(args), 10);
+  global.fetch = async () => jsonAnswer({});
+  await assert.rejects(verifyIdentity(args));
+  global.fetch = async () => response(500, 'boom');
+  await assert.rejects(verifyIdentity(args));
 });
