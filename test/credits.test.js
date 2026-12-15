@@ -97,8 +97,252 @@ async function startCreditsApi(t, script) {
     return { status: response.status, body: await response.json() };
   }
   call.base = base;
-  return { dir, child, call, getOutput: () => output };
+  async function reserve(session = 'demo') {
+    const response = await fetch(`${base}/api/credits/reserve`, { method: 'POST', headers: { 'X-Session-Code': session } });
+    return { status: response.status, body: await response.json() };
+  }
+  return { dir, child, base, call, reserve, getOutput: () => output };
 }
+
+async function createCreditKiosk(fetcher) {
+  class Element {
+    constructor() {
+      this.children = [];
+      this.listeners = {};
+      this.style = { setProperty() {} };
+      this.dataset = {};
+      this.value = '';
+      this.hidden = false;
+      const classes = new Set();
+      this.classList = {
+        add: (name) => classes.add(name),
+        remove: (name) => classes.delete(name),
+        contains: (name) => classes.has(name),
+        toggle: (name, force) => {
+          const enabled = force === undefined ? !classes.has(name) : force;
+          if (enabled) classes.add(name);
+          else classes.delete(name);
+          return enabled;
+        },
+      };
+    }
+    set innerHTML(value) { this.html = value; this.children = []; }
+    get innerHTML() { return this.html || ''; }
+    appendChild(child) { this.children.push(child); return child; }
+    querySelectorAll(selector) {
+      return selector === '.variant-option' ? this.children.filter((child) => child.className === 'variant-option') : [];
+    }
+    addEventListener(type, callback) { (this.listeners[type] ||= []).push(callback); }
+    setAttribute(name, value) { this[name] = value; }
+    removeAttribute(name) { delete this[name]; }
+    getBoundingClientRect() { return { height: 0 }; }
+    async emit(type) {
+      for (const callback of this.listeners[type] || []) await callback({ target: this, preventDefault() {} });
+    }
+  }
+
+  const elements = new Map();
+  const document = {
+    getElementById(id) { if (!elements.has(id)) elements.set(id, new Element()); return elements.get(id); },
+    createElement() { return new Element(); },
+    querySelectorAll() { return []; },
+    addEventListener() {},
+  };
+  const window = { localStorage: { getItem: () => null }, addEventListener() {}, matchMedia: () => ({ matches: true }) };
+  const context = {
+    document, window, console, fetch: fetcher, photoFraming: require('../public/framing'),
+    cameraSelect: require('../public/camera-select'), faceCrop: require('../public/face-crop'),
+    navigator: {}, Image: class { set src(value) { this.onerror(); } },
+    getComputedStyle: () => ({ marginBottom: '0' }),
+    setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {}, cancelAnimationFrame() {},
+  };
+  const source = await fs.readFile(path.join(root, 'public/app.js'), 'utf8');
+  const setup = `  currentSessionCode = 'demo';
+  identityLevel = 'off';
+  capturedImageDataUrl = 'data:image/png;base64,YWJj';
+  composeFinalImage = async (image) => image;
+  window.creditTest = {
+    reset: clearAttendeeState,
+    prepare: (image) => { capturedImageDataUrl = image; showScreen('prompt'); },
+    receipt: () => saveReceipt,
+  };
+  showScreen('prompt');
+`;
+  assert.equal(source.split('  // Init').length, 2);
+  vm.runInNewContext(source.replace('  // Init', `  // Init\n${setup}`).replace('  restoreSession();', ''), context);
+  return { get: (id) => document.getElementById(id), state: window.creditTest };
+}
+
+test('Generate consumes one credit before Save for both variants', async (t) => {
+  const script = `const p = require.resolve('./server/gemini'); require.cache[p] = { id:p, filename:p, loaded:true, exports:{ ...require(p), generateImage:async () => { console.log('MOCKCALL'); return { imageBase64:'YWJj', mimeType:'image/png' }; }, verifyIdentity:async () => 9, isConfigured:async () => true } }; require('./server/index');`;
+  const { base, call, getOutput } = await startCreditsApi(t, script);
+  assert.equal((await call('/api/operator/credits', { pin: '2026', remaining: 1 })).status, 200);
+  const requests = [];
+  const kiosk = await createCreditKiosk((url, options) => {
+    requests.push(url);
+    return fetch(`${base}${url}`, options);
+  });
+  const input = kiosk.get('prompt-input');
+  input.value = 'blue sky';
+  await input.emit('input');
+  assert.equal(kiosk.get('btn-generate').textContent, 'Generate');
+  await kiosk.get('btn-generate').emit('click');
+  assert.deepEqual(requests, ['/api/generate']);
+  assert.equal(kiosk.get('screen-result').classList.contains('active'), true, kiosk.get('fatal-error-text').textContent);
+  assert.equal((await call('/api/credits')).body.remaining, 0);
+  assert.equal((await call('/api/photos')).body.photos.length, 0);
+  assert.equal((getOutput().match(/MOCKCALL/g) || []).length, 2);
+});
+
+test('Continue reserves once before saving and can save the last-credit photo', { timeout: 10000 }, async (t) => {
+  const script = `const p = require.resolve('./server/gemini'); require.cache[p] = { id:p, filename:p, loaded:true, exports:{ generateImage:async () => { throw new Error('unexpected provider call'); }, isConfigured:async () => true } }; require('./server/index');`;
+  const { base, call } = await startCreditsApi(t, script);
+  assert.equal((await call('/api/operator/credits', { pin: '2026', remaining: 1 })).status, 200);
+  let releaseReservation;
+  let reservationReceived;
+  const held = new Promise((resolve) => { releaseReservation = resolve; });
+  const received = new Promise((resolve) => { reservationReceived = resolve; });
+  const calls = [];
+  const kiosk = await createCreditKiosk(async (url, options = {}) => {
+    calls.push({ url, options });
+    const response = await fetch(`${base}${url}`, options);
+    if (url === '/api/credits/reserve') {
+      reservationReceived();
+      await held;
+    }
+    return response;
+  });
+  const button = kiosk.get('btn-generate');
+  assert.equal(button.textContent, 'Continue');
+  const pending = button.emit('click');
+  await received;
+  assert.equal(button.disabled, true);
+  assert.equal(kiosk.get('btn-retake').disabled, true);
+  assert.equal((await call('/api/credits')).body.remaining, 0);
+  assert.equal((await call('/api/photos')).body.photos.length, 0);
+  await button.emit('click');
+  assert.equal(calls.length, 1);
+  releaseReservation();
+  await pending;
+
+  assert.equal(calls[0].url, '/api/credits/reserve');
+  assert.equal(calls[0].options.method, 'POST');
+  assert.equal(kiosk.get('screen-result').classList.contains('active'), true);
+  assert.equal(kiosk.get('result-photo').src, 'data:image/png;base64,YWJj');
+  assert.ok(kiosk.state.receipt());
+  assert.equal(button.disabled, false);
+  assert.equal(kiosk.get('btn-retake').disabled, false);
+  await kiosk.get('btn-save').emit('click');
+  assert.equal(calls[1].url, '/api/photos');
+  assert.equal(JSON.parse(calls[1].options.body).saveReceipt, kiosk.state.receipt());
+  assert.equal(kiosk.get('save-modal').hidden, false);
+  assert.equal((await call('/api/credits')).body.remaining, 0);
+  assert.equal((await call('/api/photos')).body.photos.length, 1);
+
+  await kiosk.get('btn-regenerate').emit('click');
+  await button.emit('click');
+  assert.equal(kiosk.get('screen-prompt').classList.contains('active'), true);
+  assert.equal(kiosk.get('prompt-error').hidden, false);
+  assert.match(kiosk.get('prompt-error').textContent, /No generations remaining/);
+  assert.equal((await call('/api/credits')).body.remaining, 0);
+  assert.equal((await call('/api/photos')).body.photos.length, 1);
+});
+
+test('late Continue responses cannot affect the next attendee', async () => {
+  const pending = [];
+  const kiosk = await createCreditKiosk((url) => {
+    assert.equal(url, '/api/credits/reserve');
+    return new Promise((resolve) => pending.push(resolve));
+  });
+  const button = kiosk.get('btn-generate');
+  const oldRequest = button.emit('click');
+  assert.equal(pending.length, 1);
+  kiosk.state.reset();
+  kiosk.state.prepare('data:image/png;base64,ZGVm');
+  const newRequest = button.emit('click');
+  assert.equal(pending.length, 2);
+  pending[0]({ ok: true, json: async () => ({ remaining: 0, saveReceipt: 'old-receipt' }) });
+  await oldRequest;
+  assert.equal(button.disabled, true);
+  assert.equal(kiosk.get('screen-result').classList.contains('active'), false);
+  assert.equal(kiosk.state.receipt(), null);
+  pending[1]({ ok: true, json: async () => ({ remaining: 0, saveReceipt: 'new-receipt' }) });
+  await newRequest;
+  assert.equal(button.disabled, false);
+  assert.equal(kiosk.get('screen-result').classList.contains('active'), true);
+  assert.equal(kiosk.get('result-photo').src, 'data:image/png;base64,ZGVm');
+  assert.equal(kiosk.state.receipt(), 'new-receipt');
+});
+
+test('reservation immediately consumes a credit and authorizes one last-credit save', async (t) => {
+  const script = `const p = require.resolve('./server/gemini'); require.cache[p] = { id:p, filename:p, loaded:true, exports:{ generateImage:async () => { console.log('MOCKCALL'); throw new Error('unexpected provider call'); }, isConfigured:async () => true } }; require('./server/index');`;
+  const { call, reserve, getOutput } = await startCreditsApi(t, script);
+  const image = { imageBase64: 'YWJj', mimeType: 'image/png' };
+  assert.equal((await reserve('invalid')).status, 401);
+  assert.equal((await reserve()).status, 403);
+  assert.equal((await call('/api/operator/credits', { pin: '2026', remaining: 2 })).status, 200);
+  const first = await reserve();
+  assert.equal(first.status, 200);
+  assert.equal(first.body.remaining, 1);
+  assert.equal(typeof first.body.saveReceipt, 'string');
+  assert.equal((await call('/api/credits')).body.remaining, 1);
+  assert.equal((await call('/api/photos')).body.photos.length, 0);
+  const last = await reserve();
+  assert.equal(last.status, 200);
+  assert.equal(last.body.remaining, 0);
+  assert.notEqual(first.body.saveReceipt, last.body.saveReceipt);
+  assert.equal((await call('/api/credits')).body.remaining, 0);
+  assert.equal((await call('/api/photos', { ...image, saveReceipt: last.body.saveReceipt }, 'other')).status, 403);
+  assert.equal((await call('/api/photos', { ...image, saveReceipt: last.body.saveReceipt })).status, 200);
+  assert.equal((await call('/api/credits')).body.remaining, 0);
+  assert.equal((await call('/api/photos', { ...image, saveReceipt: last.body.saveReceipt })).status, 403);
+  assert.equal((await reserve()).status, 403);
+  assert.equal(getOutput().includes('MOCKCALL'), false);
+  assert.equal(getOutput().includes(image.imageBase64), false);
+  assert.equal(getOutput().includes(first.body.saveReceipt), false);
+  assert.equal(getOutput().includes(last.body.saveReceipt), false);
+});
+
+test('concurrent reservations cannot overspend and each receipt permits one save', async (t) => {
+  const script = `const p = require.resolve('./server/gemini'); require.cache[p] = { id:p, filename:p, loaded:true, exports:{ generateImage:async () => { throw new Error('unexpected provider call'); }, isConfigured:async () => true } }; require('./server/index');`;
+  const { call, reserve } = await startCreditsApi(t, script);
+  assert.equal((await call('/api/operator/credits', { pin: '2026', remaining: 2 })).status, 200);
+  const results = await Promise.all(Array.from({ length: 5 }, () => reserve()));
+  assert.deepEqual(results.map((result) => result.status).sort(), [200, 200, 403, 403, 403]);
+  const successes = results.filter((result) => result.status === 200);
+  assert.deepEqual(successes.map((result) => result.body.remaining).sort(), [0, 1]);
+  assert.notEqual(successes[0].body.saveReceipt, successes[1].body.saveReceipt);
+  assert.equal((await call('/api/credits')).body.remaining, 0);
+  const image = { imageBase64: 'YWJj', mimeType: 'image/png' };
+  const saves = await Promise.all(Array.from({ length: 2 }, () => call('/api/photos', { ...image, saveReceipt: successes[0].body.saveReceipt })));
+  assert.deepEqual(saves.map((result) => result.status).sort(), [200, 403]);
+  assert.equal((await call('/api/photos', { ...image, saveReceipt: successes[1].body.saveReceipt })).status, 200);
+  assert.equal((await call('/api/credits')).body.remaining, 0);
+});
+
+test('reservation receipts expire after 30 minutes', async (t) => {
+  const script = `const originalNow = Date.now; let offset = 0; Date.now = () => originalNow() + offset; process.on('message', (value) => { offset = value; process.send('clock-set'); }); require('./server/index');`;
+  const { child, call, reserve } = await startCreditsApi(t, script);
+  assert.equal((await call('/api/operator/credits', { pin: '2026', remaining: 2 })).status, 200);
+  const first = await reserve();
+  const second = await reserve();
+  async function setClock(offset) {
+    const reply = once(child, 'message');
+    child.send(offset);
+    await reply;
+  }
+  const image = { imageBase64: 'YWJj', mimeType: 'image/png' };
+  await setClock(29 * 60 * 1000 + 50000);
+  assert.equal((await call('/api/photos', { ...image, saveReceipt: first.body.saveReceipt })).status, 200);
+  await setClock(30 * 60 * 1000 + 10000);
+  assert.equal((await call('/api/photos', { ...image, saveReceipt: second.body.saveReceipt })).status, 403);
+});
+
+test('reservation reports credit storage failures', async (t) => {
+  const script = `const credits = require('./server/credits'); credits.reserve = async () => { throw new Error('injected failure'); }; require('./server/index');`;
+  const { reserve } = await startCreditsApi(t, script);
+  assert.equal((await reserve()).status, 503);
+});
 
 test('API enforces credits and allows the last generated result to be saved', async (t) => {
   const script = `const p = require.resolve('./server/gemini'); require.cache[p] = { id:p, filename:p, loaded:true, exports:{ generateImage:async ({ prompt, requestId }) => { console.log('MOCKCALL'); if (prompt.includes('partial success') && requestId.endsWith('#2')) throw new Error('mock failure'); return { imageBase64:requestId.endsWith('#1') ? 'YWJj' : 'ZGVm', mimeType:'image/png' }; }, verifyIdentity:async ({ requestId }) => (requestId.endsWith('#1') ? 9 : 2), isConfigured:async () => true } }; require('./server/index');`;

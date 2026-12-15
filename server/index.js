@@ -318,6 +318,30 @@ app.get('/api/credits', sessionCodeMiddleware, async (req, res) => {
   }
 });
 
+function createSaveReceipt(sessionCode, remaining, gifRemaining = 0) {
+  const receipt = crypto.randomBytes(32).toString('hex');
+  const now = Date.now();
+  for (const [token, entry] of saveReceipts) if (entry.expires < now) saveReceipts.delete(token);
+  const receiptEntry = { sessionCode, expires: now + 30 * 60 * 1000, remaining, gifRemaining };
+  saveReceipts.set(receipt, receiptEntry);
+  return { receipt, receiptEntry };
+}
+
+// Continue without AI still consumes one generation and can save its original
+// photo even when this reservation uses the last available credit.
+app.post('/api/credits/reserve', generateLimiter, sessionCodeMiddleware, async (req, res) => {
+  const { sessionCode } = resolveSession(req);
+  try {
+    const remaining = await credits.reserve(sessionCode);
+    if (remaining === null) return res.status(403).json({ error: 'No generations remaining. Please ask the operator.' });
+    const { receipt } = createSaveReceipt(sessionCode, 1);
+    res.json({ remaining, saveReceipt: receipt });
+  } catch (err) {
+    console.error(`[${req.requestId}] credits:reserve-failed`, err.message);
+    res.status(503).json({ error: 'Could not reserve a generation. Please ask the operator.' });
+  }
+});
+
 app.post('/api/operator/credits', operatorLimiter, pinFailureLimiter, sessionCodeMiddleware, async (req, res) => {
   const pin = req.body && typeof req.body.pin === 'string' ? req.body.pin.trim() : '';
   if (!OPERATOR_PIN) return res.status(404).json({ error: 'Operator panel is disabled.' });
@@ -456,11 +480,7 @@ app.post('/api/generate', generateLimiter, sessionCodeMiddleware, async (req, re
     // to it as they arrive (re-registering it, since a used-up receipt is
     // removed from the map). When the kiosk films a dance boomerang while the
     // attendee waits, it also allows saving that one GIF.
-    const receipt = crypto.randomBytes(32).toString('hex');
-    const now = Date.now();
-    for (const [token, entry] of saveReceipts) if (entry.expires < now) saveReceipts.delete(token);
-    const receiptEntry = { sessionCode, expires: now + 30 * 60 * 1000, remaining: job.readyCount, gifRemaining: danceGif === true ? 1 : 0 };
-    saveReceipts.set(receipt, receiptEntry);
+    const { receipt, receiptEntry } = createSaveReceipt(sessionCode, job.readyCount, danceGif === true ? 1 : 0);
     job.onReady = () => {
       receiptEntry.remaining += 1;
       saveReceipts.set(receipt, receiptEntry);

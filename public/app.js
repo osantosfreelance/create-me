@@ -1468,6 +1468,7 @@
   function setGenerateBusy(isBusy) {
     generationInFlight = isBusy;
     btnGenerate.disabled = isBusy;
+    btnRetake.disabled = isBusy;
     btnGenerate.setAttribute('aria-busy', isBusy ? 'true' : 'false');
   }
 
@@ -1483,19 +1484,32 @@
     const prompt = promptInput.value.trim();
     const preset = selectedPreset();
 
-    // Nothing to generate from: skip the paid AI call and keep the original photo.
+    // Keep the original photo without calling AI, but still consume one generation.
     if (!prompt && !preset) {
       setGenerateBusy(true);
+      promptError.hidden = true;
+      const token = generationToken;
       try {
-        await requireCredits();
-        promptError.hidden = true;
-        saveReceipt = null;
+        const res = await fetch('/api/credits/reserve', {
+          method: 'POST',
+          headers: {
+            'X-Client-Request-Id': makeClientRequestId(),
+            'X-Session-Code': currentSessionCode,
+          },
+        });
+        const data = await res.json().catch(() => ({}));
+        if (token !== generationToken) return;
+        if (!res.ok || typeof data.saveReceipt !== 'string' || !data.saveReceipt) {
+          throw new Error(data.error || 'Could not reserve a generation. Please ask the operator.');
+        }
+        saveReceipt = data.saveReceipt;
         showResult([capturedImageDataUrl], { compare: false });
       } catch (err) {
-        promptError.textContent = err.message || 'Could not check remaining generations.';
+        if (token !== generationToken) return;
+        promptError.textContent = err.message || 'Could not reserve a generation. Please ask the operator.';
         promptError.hidden = false;
       } finally {
-        setGenerateBusy(false);
+        if (token === generationToken) setGenerateBusy(false);
       }
       return;
     }

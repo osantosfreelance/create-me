@@ -106,9 +106,11 @@ touch laptop:
    The PIN comes from the `OPERATOR_PIN` environment variable (digits, up to 12) and is
   checked server-side, with rate limiting. **If `OPERATOR_PIN` is not set, the
   menu is disabled.** To change sessions you then have to clear the site data
-   in the browser. The limit is saved per session and starts at zero. Each
-   AI generation request reserves one count for both variants; at zero,
-   the kiosk blocks new photos until an operator increases the count.
+   in the browser. The limit is saved per session and starts at zero.
+   **Generate** and **Continue** each reserve one count before the result is
+   shown, whether or not the photo is saved. Generate uses that single count
+   for both variants; at zero, the kiosk blocks new photos until an operator
+   increases the count.
 - **Camera choice.** The operator menu's **Camera** dropdown lists **Auto
   (front camera)** plus every camera the device reports — e.g. an iPad's
   front and back cameras and a USB HDMI capture card (a DSLR/mirrorless via
@@ -646,9 +648,9 @@ bypassed by tampering with the browser):
   model-level instruction, not a hard guarantee — image models can still
   drift on an individual generation, so "Change style" (return to the prompt and
   regenerate) is offered in the UI.
-- **Rate limiting:** `/api/generate` is capped per-IP (6/min) since it's the
-  only endpoint that costs money and can be abused; a looser global limiter
-  (120/min) guards against blunt traffic floods.
+- **Rate limiting:** `/api/generate` and `/api/credits/reserve` share a
+  per-IP cap (6/min), limiting paid API calls and generation-credit abuse; a
+  looser global limiter (120/min) guards against blunt traffic floods.
 - **Security headers:** `helmet` sets a restrictive CSP, `X-Frame-Options`,
   `X-Content-Type-Options`, etc.
 - **Client-side feedback:** the UI mirrors a subset of these checks (character
