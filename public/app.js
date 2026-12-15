@@ -154,6 +154,8 @@
   const adminPhotoOffset = document.getElementById('admin-photo-offset');
   const adminPreviewPhoto = document.getElementById('admin-preview-photo');
   const adminPreviewSample = document.getElementById('admin-preview-sample');
+  const adminPreviewVideo = document.getElementById('admin-preview-video');
+  const adminPreviewSource = document.getElementById('admin-preview-source');
   const adminPreviewStatus = document.getElementById('admin-preview-status');
   const adminFramingMessage = document.getElementById('admin-framing-message');
   const btnFramingSave = document.getElementById('btn-admin-framing-save');
@@ -164,6 +166,9 @@
   // False while the attract/login screens are up, so a camera that finishes
   // starting after the kiosk went idle is shut straight back off.
   let cameraWanted = false;
+  // The operator menu's framing preview shows the live camera too.
+  let adminPreviewWanted = false;
+  const cameraNeeded = () => cameraWanted || adminPreviewWanted;
   // Operator-chosen camera ({ deviceId, label }) or null for "auto" (front).
   let cameraChoice = cameraSelect.parseSaved(readSetting(STORAGE_KEYS.camera));
   let cameraMirrored = readSetting(STORAGE_KEYS.mirror) !== '0';
@@ -492,6 +497,7 @@
   function showSessionLogin(message) {
     stopAttractLoop();
     cameraWanted = false;
+    adminPreviewWanted = false;
     stopCamera();
     currentSessionCode = null;
     document.getElementById('app').removeAttribute('data-session-code');
@@ -628,7 +634,7 @@
   function enterAttract() {
     cameraWanted = false;
     cancelCountdown();
-    stopCamera();
+    if (!adminPreviewWanted) stopCamera();
     hideStillThere();
     showScreen('attract');
     startAttractLoop();
@@ -808,13 +814,13 @@
       video: { deviceId: { exact: front.deviceId }, ...CAMERA_RESOLUTION },
       audio: false,
     });
-    if (!cameraWanted || token !== cameraStartToken) {
+    if (!cameraNeeded() || token !== cameraStartToken) {
       stream.getTracks().forEach((t) => t.stop());
       return;
     }
     stopCamera();
     mediaStream = stream;
-    video.srcObject = stream;
+    setVideoStream(stream);
   }
 
   async function listVideoDevices() {
@@ -845,6 +851,7 @@
 
   function applyCameraMirror() {
     video.classList.toggle('is-mirrored', cameraMirrored);
+    adminPreviewVideo.classList.toggle('is-mirrored', cameraMirrored);
   }
 
   async function startCamera(retried = false) {
@@ -861,14 +868,14 @@
     for (const [index, constraints] of candidates.entries()) {
       try {
         const stream = await navigator.mediaDevices.getUserMedia(constraints);
-        if (!cameraWanted || token !== cameraStartToken) {
+        if (!cameraNeeded() || token !== cameraStartToken) {
           // The kiosk went idle (or another start superseded this one).
           stream.getTracks().forEach((t) => t.stop());
           return;
         }
         stopCamera();
         mediaStream = stream;
-        video.srcObject = mediaStream;
+        setVideoStream(mediaStream);
         cameraFellBack = Boolean(deviceId) && index >= chosen.length;
         const track = stream.getVideoTracks()[0];
         // Unplugging a capture card ends its track: fall back to another camera.
@@ -882,7 +889,7 @@
           } catch {
             // Keep the fallback stream.
           }
-          if (freshId && freshId !== deviceId && cameraWanted && token === cameraStartToken && mediaStream === stream) {
+          if (freshId && freshId !== deviceId && cameraNeeded() && token === cameraStartToken && mediaStream === stream) {
             stopCamera();
             startCamera(true);
             return;
@@ -912,7 +919,7 @@
   }
 
   function restartCamera() {
-    if (!mediaStream || !cameraWanted) return;
+    if (!mediaStream || !cameraNeeded()) return;
     // iOS runs one capture session at a time: release the old camera first.
     stopCamera();
     startCamera();
@@ -923,7 +930,18 @@
       mediaStream.getTracks().forEach((t) => t.stop());
       mediaStream = null;
     }
-    video.srcObject = null;
+    setVideoStream(null);
+  }
+
+  // The kiosk view and the operator framing preview show the same stream.
+  function setVideoStream(stream) {
+    video.srcObject = stream;
+    adminPreviewVideo.srcObject = stream;
+    adminPreviewVideo.hidden = !stream;
+    adminPreviewSource.textContent = stream
+      ? 'Live view from the selected camera. No photo is taken.'
+      : 'Uses the configured sample, or a pattern if no camera is available. No generations are used.';
+    if (stream && !adminModal.hidden) adminPreviewVideo.play().catch(() => {});
   }
 
   // ---------------------------------------------------------------------------
@@ -1753,6 +1771,10 @@
     adminModal.hidden = true;
     pinEntry = '';
     operatorPin = '';
+    if (adminPreviewWanted) {
+      adminPreviewWanted = false;
+      if (!cameraWanted) stopCamera();
+    }
   }
 
   function pressPinKey(key) {
@@ -1907,7 +1929,16 @@
     adminIdentityMessage.textContent = '';
     adminImageSize.value = imageSize;
     adminImageSizeMessage.textContent = '';
-    refreshCameraList(true);
+    // Live framing preview from the selected camera; opening it also unlocks
+    // the camera names Safari hides until a stream is open.
+    adminPreviewWanted = true;
+    if (mediaStream) {
+      adminPreviewVideo.play().catch(() => {});
+      refreshCameraList(false);
+    } else {
+      refreshCameraList(false);
+      startCamera().finally(() => refreshCameraList(true));
+    }
     populateFramingFields();
     const sample = kioskConfig.samples.find((entry) => entry.after);
     adminPreviewSample.hidden = true;

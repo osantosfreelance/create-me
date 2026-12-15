@@ -6,7 +6,8 @@
   "main": "server/index.js",
   "scripts": {
     "start": "node server/index.js",
-    "test": "node --test"
+    "test": "node --test",
+    "test:e2e": "node e2e/run.js"
   },
   "engines": {
     "node": ">=18"
@@ -17,5 +18,8 @@
     "google-auth-library": "^9.14.1",
     "helmet": "^8.3.0",
     "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "puppeteer-core": "^23.11.1"
   }
 }

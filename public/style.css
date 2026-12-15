@@ -899,6 +899,14 @@ html.cursor-hidden * { cursor: none !important; }
   height: 100%;
   object-fit: cover;
 }
+/* The box is already placed; the video just fills it (overrides `video`). */
+.admin-preview-photo video {
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+}
+.admin-preview-photo video[hidden] { display: none; }
 .admin-quota label { margin: 0; }
 .admin-quota input,
 .admin-quota select {

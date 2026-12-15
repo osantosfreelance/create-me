@@ -34,6 +34,11 @@
     restore         Merge a completed backup into the existing bucket and
                     restart the service to rebuild its in-memory index.
 
+    verify          Smoke-test the deployed service over HTTP: kiosk and portal
+                    pages load with the expected controls, /api/health reports
+                    the AI as configured, and OPERATOR_PIN is set. Read-only;
+                    use -Proxy on networks that need an HTTP proxy.
+
     teardown        Remove everything this script creates: the Cloud Run
                     service, the photo bucket (including every saved photo),
                     the pushed container image, and the service account's
@@ -56,11 +61,14 @@
   pwsh ./scripts/gcp.ps1 -Action restore -ProjectId YOUR_PROJECT_ID -BackupPath C:\backups\create-me-2026
 
 .EXAMPLE
+  pwsh ./scripts/gcp.ps1 -Action verify -ProjectId YOUR_PROJECT_ID
+
+.EXAMPLE
   pwsh ./scripts/gcp.ps1 -Action teardown -ProjectId YOUR_PROJECT_ID
 #>
 param(
   [Parameter(Mandatory = $true)]
-  [ValidateSet("setup", "deploy", "database-reset", "backup", "restore", "teardown")]
+  [ValidateSet("setup", "deploy", "database-reset", "backup", "restore", "verify", "teardown")]
   [string]$Action,
 
   [Parameter(Mandatory = $true)]
@@ -84,6 +92,8 @@ param(
   [string]$VertexImageModel = "",
   # A new directory for backup, or an existing completed backup for restore.
   [string]$BackupPath = "",
+  # verify only: HTTP proxy (e.g. http://proxy:8080), used with your Windows credentials.
+  [string]$Proxy = "",
   # database-reset / restore / teardown: skip the interactive confirmation.
   [switch]$Force
 )
@@ -586,11 +596,62 @@ function Invoke-Teardown {
   Write-Host "Re-create it with: pwsh ./scripts/gcp.ps1 -Action deploy -ProjectId $ProjectId" -ForegroundColor Green
 }
 
+function Invoke-Verify {
+  $serviceUrl = & gcloud run services describe $ServiceName --region $Region --project $ProjectId --format "value(status.url)" 2>$null
+  if ($LASTEXITCODE -ne 0 -or -not $serviceUrl) {
+    throw "Service $ServiceName not found in $Region. Deploy it first."
+  }
+  Write-Host "🔎 Verifying $serviceUrl..." -ForegroundColor Cyan
+  $script:failures = 0
+  function Get-Page([string]$Path, [string]$Method = "GET", [string]$Body = $null) {
+    $request = @{ Uri = "$serviceUrl$Path"; Method = $Method; UseBasicParsing = $true; TimeoutSec = 30 }
+    if ($Body) { $request.Body = $Body; $request.ContentType = "application/json" }
+    if ($Proxy) { $request.Proxy = $Proxy; $request.ProxyUseDefaultCredentials = $true }
+    try {
+      $response = Invoke-WebRequest @request
+      return [pscustomobject]@{ Status = [int]$response.StatusCode; Content = [string]$response.Content }
+    }
+    catch {
+      $status = if ($_.Exception.Response) { [int]$_.Exception.Response.StatusCode } else { 0 }
+      return [pscustomobject]@{ Status = $status; Content = [string]$_.ErrorDetails.Message }
+    }
+  }
+  function Test-Check([string]$Label, [bool]$Ok, [string]$Detail = "") {
+    if ($Ok) { Write-Host "  ✓ $Label" -ForegroundColor Green }
+    else {
+      Write-Host "  ✗ $Label $Detail" -ForegroundColor Red
+      $script:failures++
+    }
+  }
+
+  $kiosk = Get-Page "/"
+  Test-Check "kiosk page loads" ($kiosk.Status -eq 200) "(HTTP $($kiosk.Status))"
+  $missing = @("admin-camera", "btn-admin-mirror", "admin-identity", "admin-image-size", "admin-preview-video",
+    "result-identity-checking", "btn-regenerate", "btn-start-over") |
+    Where-Object { $kiosk.Content -notmatch "id=`"$_`"" }
+  Test-Check "kiosk has the operator and result controls" (-not $missing) "(missing: $($missing -join ', '))"
+
+  $portal = Get-Page "/portal.html"
+  Test-Check "portal page loads" ($portal.Status -eq 200 -and $portal.Content -match 'id="gallery-grid"') "(HTTP $($portal.Status))"
+
+  $health = Get-Page "/api/health"
+  $healthOk = $false
+  if ($health.Status -eq 200) { $json = $health.Content | ConvertFrom-Json; $healthOk = $json.ok -and $json.configured }
+  Test-Check "/api/health reports the AI as configured" $healthOk "(HTTP $($health.Status): $($health.Content))"
+
+  # A wrong PIN is rejected with 401 when OPERATOR_PIN is set, 404 when it is not.
+  $pin = Get-Page "/api/operator/verify" "POST" '{"pin":"verify-probe"}'
+  Test-Check "OPERATOR_PIN is set (operator menu enabled)" ($pin.Status -eq 401) "(HTTP $($pin.Status))"
+
+  if ($script:failures) { throw "$($script:failures) verification check(s) failed." }
+  Write-Host "✅ $serviceUrl looks healthy." -ForegroundColor Green
+}
 switch ($Action) {
   "setup" { Invoke-Setup }
   "deploy" { Invoke-Deploy }
   "database-reset" { Invoke-DatabaseReset }
   "backup" { Invoke-Backup }
   "restore" { Invoke-Restore }
+  "verify" { Invoke-Verify }
   "teardown" { Invoke-Teardown }
 }

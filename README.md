@@ -226,7 +226,10 @@ session's photo scale (0.3–1.2) and vertical offset (−0.5–0.5). Settings a
 stored on the server under `DATA_DIR/framing`, separately for each session
 code, and loaded when a kiosk opens that session. **Reset framing** restores
 the configured default. The preview and export both increase scale or limit
-offset as needed to cover the PNG's transparent opening.
+offset as needed to cover the PNG's transparent opening. While the menu is open
+the preview shows the live view of the camera selected in the **Camera**
+dropdown, cropped and mirrored exactly like the photo will be (it falls back
+to the configured sample, or a pattern, when no camera is available).
 
 Set the default per asset index with `photoZoom` in `config/kiosk.json`:
 `scale` is relative to the frame, and `marginTop` shifts the photo vertically
@@ -668,6 +671,32 @@ raises the bar significantly for casual abuse and keeps API costs bounded.
   at `/data`; on Cloud Run make sure the bucket volume mount and
   `--execution-environment=gen2` are present.
 
+## Regression tests
+
+```powershell
+npm install        # once: also installs the e2e browser driver (puppeteer-core)
+npm test           # unit tests (node --test)
+npm run test:e2e   # end-to-end kiosk scenarios in a headless browser
+```
+
+`npm run test:e2e` (`e2e/run.js`) boots the real server for each scenario with
+the AI replaced by a fast fake (`e2e/mock-server.js`, no cloud credentials and
+no cost), drives the kiosk in a headless Edge/Chrome with a fake camera and
+checks the operator menu (camera, mirror and live framing preview, identity
+check, photo quality), progressive results with the background likeness grade
+and warnings, saving (including a photo that arrives after another was
+saved), the portal and wall mode, "Change style" / "Start over" and the error
+screen. Scenarios live in `e2e/scenarios.js`; add one there for every new
+feature. Options: `-- --only <name>` to run matching scenarios, `-- --headed`
+to watch. Set `E2E_BROWSER` to a Chrome/Edge executable if none is found;
+screenshots go to `e2e/output/`.
+
+After a Cloud Run deploy, smoke-test the live service (read-only; add
+`-Proxy http://proxy:8080` behind a corporate proxy):
+
+```powershell
+pwsh ./scripts/gcp.ps1 -Action verify -ProjectId YOUR_PROJECT_ID
+```
 ## Project structure
 
 ```
@@ -697,11 +726,16 @@ public/
   portal.css  - operator portal styling
   portal.js   - operator portal: gallery, QR codes, live updates (WebSocket
                 with automatic polling fallback), moderation, wall mode
+e2e/
+  run.js        - end-to-end regression runner (npm run test:e2e)
+  scenarios.js  - kiosk scenarios checked by run.js
+  mock-server.js - real server with a fake AI, used by run.js
+  fixtures.js   - generated placeholder images for the fake AI
 deploy/lightsail/
   docker-compose.yml - Lightsail stack: app + Caddy (automatic HTTPS)
   Caddyfile          - Caddy reverse-proxy config
 scripts/
-  gcp.ps1     - Google Cloud Run deploy / backup / restore / reset / teardown
+  gcp.ps1     - Google Cloud Run deploy / verify / backup / restore / reset / teardown
   aws.ps1     - AWS Lightsail deploy / backup / restore / reset / teardown
 Dockerfile
 docker-compose.yml

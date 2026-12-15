@@ -8,3 +8,5 @@ Thumbs.db
 data/
 # GCP service-account keys (scripts/aws.ps1 -GcpKeyPath)
 *-sa.json
+# e2e screenshots (npm run test:e2e)
+e2e/output/
