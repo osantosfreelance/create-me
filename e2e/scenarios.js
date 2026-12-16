@@ -318,8 +318,48 @@ module.exports = [
     },
   },
   {
+    name: 'dance-kept-on-failure',
+    description: 'a generation that fails mid-dance keeps the dance GIF; the retry offers it with the new photos',
+    env: { E2E_GEN_FAIL_CALLS: '2', E2E_GEN_DELAYS: '3000,3000' },
+    settings: { danceGif: true, danceCountdown: 3 },
+    async run(t) {
+      const { page } = t;
+      await t.setCredits(5);
+      await t.openKiosk();
+      await t.takePhoto();
+      await page.$eval('#prompt-input', (el) => { el.value = ''; });
+      await page.type('#prompt-input', 'make me a rock star');
+      await page.click('#btn-generate');
+      await page.waitForSelector('#dance-ask:not([hidden])', { timeout: 3000 });
+      await page.click('#btn-dance-yes');
+      const started = Date.now();
+      await page.waitForSelector('#screen-error.active', { timeout: 30000 });
+      const waited = Date.now() - started;
+      t.check('the failure waits for the dance to finish (not cut short)', waited >= 7500, json({ waited }));
+      const kept = await page.$eval('#error-dance-kept', (el) => (el.hidden ? '' : el.textContent));
+      t.check('error screen says the dance video is kept', /dance video is safe/i.test(kept), kept);
+      await t.screenshot('error');
+      await page.click('#btn-error-back');
+      await page.waitForSelector('#screen-prompt.active');
+      await page.click('#btn-generate');
+      await page.waitForSelector('#screen-loading.active');
+      await sleep(500);
+      const asked = await page.$eval('#dance', (el) => !el.hidden);
+      t.check('the retry does not ask to dance again', !asked);
+      await page.waitForSelector('#screen-result.active', { timeout: 20000 });
+      await page.waitForSelector('#variant-picker button.variant-option.is-gif', { timeout: 5000 }).catch(() => {});
+      const gif = await page.$('#variant-picker button.variant-option.is-gif');
+      t.check('the kept dance GIF is offered with the new photos', Boolean(gif));
+      if (gif) {
+        await page.click('#variant-picker button.variant-option.is-gif');
+        const error = await t.save();
+        t.check('the kept dance GIF can be saved', !error, error);
+      }
+    },
+  },
+  {
     name: 'dance-choice',
-    description: '"No thanks" shows the plain loading spinner; no answer in time just shows the photos',
+    description: '"No thanks" shows the transforming-photo loading screen; no answer in time just shows the photos',
     env: { E2E_GEN_DELAYS: '2500,3000' },
     settings: { danceGif: true },
     async run(t) {
@@ -337,9 +377,9 @@ module.exports = [
         loading: document.getElementById('screen-loading').classList.contains('active'),
         dance: !document.getElementById('dance').hidden,
         dancing: document.getElementById('screen-loading').classList.contains('is-dancing'),
-        spinner: getComputedStyle(document.querySelector('#screen-loading .spinner')).width,
+        magic: getComputedStyle(document.getElementById('magic')).display !== 'none',
       }));
-      t.check('"No thanks" switches to the plain loading spinner', declined.loading && !declined.dance && !declined.dancing && declined.spinner === '56px', json(declined));
+      t.check('"No thanks" switches to the loading screen with their photo transforming', declined.loading && !declined.dance && !declined.dancing && declined.magic, json(declined));
       await t.screenshot('declined');
       await page.waitForSelector('#screen-result.active', { timeout: 15000 });
       await sleep(500);
@@ -608,6 +648,60 @@ module.exports = [
       } finally {
         await wallContext.close();
       }
+    },
+  },
+  {
+    name: 'kiosk-fit',
+    description: 'prompt screen fits iPad Safari without scrolling; loading shows the photo "transforming"; preview names the live camera',
+    env: { E2E_GEN_DELAYS: '9000,9000' },
+    async run(t) {
+      const { page } = t;
+      await t.setCredits(1);
+      await t.openKiosk();
+      await t.takePhoto();
+      const fits = async (label) => {
+        const m = await page.evaluate(() => {
+          const box = (id) => document.getElementById(id).getBoundingClientRect();
+          const root = document.scrollingElement || document.documentElement;
+          return { vh: innerHeight, scrollH: root.scrollHeight, presetsTop: Math.round(box('preset-section').top), generateBottom: Math.round(box('btn-generate').bottom), photo: Math.round(box('captured-photo').height) };
+        });
+        t.check(`${label}: styles and Continue visible without scrolling`, m.scrollH <= m.vh + 1 && m.generateBottom <= m.vh && m.presetsTop < m.vh && m.photo >= 160, json(m));
+      };
+      for (const [label, width, height] of [['portrait Safari', 820, 1050], ['landscape Safari', 1180, 700]]) {
+        await page.setViewport({ width, height });
+        await sleep(400);
+        await fits(label);
+      }
+      await t.screenshot('prompt-landscape');
+      await page.setViewport({ width: 820, height: 1050 });
+      await sleep(300);
+
+      await page.type('#prompt-input', 'make me a wizard');
+      await page.click('#btn-generate');
+      await page.waitForSelector('#screen-loading.active');
+      await sleep(300);
+      const magic = await page.evaluate(() => {
+        const box = document.getElementById('magic').getBoundingClientRect();
+        return {
+          on: document.getElementById('screen-loading').classList.contains('is-magic'),
+          visible: box.width > 100 && box.bottom <= innerHeight,
+          photo: document.getElementById('magic-photo').src.startsWith('data:image/'),
+          status: document.getElementById('magic-status').textContent,
+        };
+      });
+      t.check('loading shows their own photo with the AI-magic effect', magic.on && magic.visible && magic.photo && /…$/.test(magic.status), json(magic));
+      await t.screenshot('loading-magic');
+      await sleep(3700);
+      const next = await page.$eval('#magic-status', (el) => el.textContent);
+      t.check('status line moves on while waiting', next && next !== magic.status, json({ first: magic.status, next }));
+      await page.waitForSelector('#screen-result.active', { timeout: 20000 });
+      const off = await page.$eval('#screen-loading', (el) => el.classList.contains('is-magic'));
+      t.check('effect stops once the result shows', !off);
+
+      await page.setViewport({ width: 820, height: 1180 });
+      await t.openOperatorMenu();
+      const live = await page.waitForFunction(() => /^Live camera: ./.test(document.getElementById('admin-preview-live').textContent), { timeout: 10000 }).then(() => true).catch(() => false);
+      t.check('operator preview names the camera that is actually live', live, await page.$eval('#admin-preview-live', (el) => el.textContent));
     },
   },
 ];

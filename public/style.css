@@ -120,7 +120,7 @@ body {
   border: none;
 }
 
-video, #captured-photo, #result-stack {
+video, #captured-photo, #magic-photo, #result-stack {
   position: absolute;
   left: var(--photo-left, 0%);
   top: var(--photo-top, 0%);
@@ -429,6 +429,57 @@ textarea:focus { border-color: var(--accent); }
 }
 
 @keyframes spin { to { transform: rotate(360deg); } }
+
+.error-dance-kept { margin: 0 0 16px; font-weight: 600; text-align: center; }
+
+/* ---------------------------------------------------------------------------
+   "AI magic" on the loading screen: the attendee's own framed photo slowly
+   shifts colour while a light sweep and sparkles pass over it (startMagic).
+   Hidden while the dance question/filming owns the screen.
+   --------------------------------------------------------------------------- */
+.magic, .magic-status { display: none; }
+#screen-loading.is-magic:not(.is-dancing) .magic { display: flex; margin-bottom: 10px; }
+#screen-loading.is-magic:not(.is-dancing) .magic-status {
+  display: block;
+  margin: 0 0 8px;
+  font-weight: 700;
+  font-size: 1.15rem;
+  color: var(--accent);
+}
+#screen-loading.is-magic:not(.is-dancing) .spinner { width: 32px; height: 32px; border-width: 4px; margin-bottom: 6px; }
+#screen-loading.is-magic:not(.is-dancing) > p:not(.magic-status) { margin: 0; font-size: 0.9rem; color: var(--muted); }
+#magic-photo { animation: magic-morph 18s ease-in-out infinite alternate; }
+.magic-sweep, .magic-sparkles {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.magic-sweep {
+  background: linear-gradient(180deg, transparent 0%, rgba(255, 255, 255, 0) 38%, rgba(255, 255, 255, 0.55) 50%, rgba(255, 255, 255, 0) 62%, transparent 100%);
+  background-size: 100% 250%;
+  mix-blend-mode: screen;
+  animation: magic-sweep 2.8s linear infinite;
+}
+.magic-sparkles {
+  background-image:
+    radial-gradient(circle, rgba(255, 255, 255, 0.95) 0 2px, transparent 3px),
+    radial-gradient(circle, rgba(255, 240, 200, 0.9) 0 1.5px, transparent 2.5px);
+  background-size: 90px 90px, 130px 130px;
+  background-position: 0 0, 45px 65px;
+  animation: magic-twinkle 2.2s ease-in-out infinite alternate, magic-drift 14s linear infinite;
+}
+@keyframes magic-morph {
+  0% { filter: none; transform: scale(1); }
+  35% { filter: saturate(1.5) contrast(1.1) hue-rotate(18deg); }
+  70% { filter: saturate(1.8) contrast(1.18) hue-rotate(-22deg) brightness(1.06); transform: scale(1.03); }
+  100% { filter: saturate(2) contrast(1.22) hue-rotate(10deg) blur(0.6px); transform: scale(1.05); }
+}
+@keyframes magic-sweep { from { background-position: 0 100%; } to { background-position: 0 -150%; } }
+@keyframes magic-twinkle { from { opacity: 0.25; } to { opacity: 0.9; } }
+@keyframes magic-drift { from { background-position: 0 0, 45px 65px; } to { background-position: 0 -180px, 45px -195px; } }
+@media (prefers-reduced-motion: reduce) {
+  #magic-photo, .magic-sweep, .magic-sparkles { animation: none; }
+}
 
 /* ---------------------------------------------------------------------------
    Dance GIF on the loading screen.
@@ -1296,4 +1347,27 @@ html.cursor-hidden * { cursor: none !important; }
   .progress-num { width: 20px; height: 20px; font-size: 0.72rem; }
   .progress-label { font-size: 0.76rem; }
   .progress-hint { font-size: 0.66rem; }
+}
+
+/* Landscape iPad: three rows of style chips under the photo can't fit in
+   ~700px, so the prompt screen puts the photo left and the choices right. */
+@media (orientation: landscape) and (max-height: 820px) and (min-width: 900px) {
+  #screen-prompt.active {
+    display: grid;
+    max-width: 1100px;
+    grid-template-columns: auto minmax(0, 1fr);
+    column-gap: 24px;
+    align-items: start;
+    align-content: start;
+  }
+  #screen-prompt > * { grid-column: 2; }
+  #screen-prompt > .app-header { grid-column: 1 / -1; }
+  #screen-prompt > .preview-wrap {
+    grid-column: 1;
+    grid-row: 2 / span 6;
+    width: min(46vw, calc(100vh - 210px - var(--progress-bar-h)));
+    width: min(46vw, calc(100svh - 210px - var(--progress-bar-h)));
+    max-width: none;
+    margin: 0;
+  }
 }

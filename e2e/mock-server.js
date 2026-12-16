@@ -6,6 +6,7 @@
 //   E2E_GEN_DELAYS  per-variant generation delay in ms, e.g. "1000,4000"
 //   E2E_SCORES      per-variant identity score (1-10),  e.g. "9,2"
 //   E2E_GEN_FAIL    "1" makes every generation fail
+//   E2E_GEN_FAIL_CALLS  N: only the first N image generations fail (after their delay)
 // Every fake call is logged as a "MOCK <name> <json>" line on stdout; the
 // runner parses those lines to assert what the server asked the AI to do.
 const path = require('path');
@@ -19,6 +20,7 @@ const list = (value, fallback) => (value ? value.split(',').map(Number) : fallba
 const delays = list(process.env.E2E_GEN_DELAYS, [1000, 3000]);
 const scores = list(process.env.E2E_SCORES, [9, 2]);
 const fail = process.env.E2E_GEN_FAIL === '1';
+let failCalls = Number(process.env.E2E_GEN_FAIL_CALLS) || 0;
 
 const images = [
   gradientPng(512, [240, 180, 120], [120, 60, 40]),
@@ -43,6 +45,10 @@ require.cache[geminiPath].exports = {
     const index = variantIndex(requestId);
     log('generateImage', { requestId, index, imageSize, prompt });
     await sleep(delays[index] ?? delays[delays.length - 1]);
+    if (failCalls > 0) {
+      failCalls -= 1;
+      throw new Error('Mock generation failure');
+    }
     if (fail) throw new Error('Mock generation failure');
     return { imageBase64: images[index % images.length].toString('base64'), mimeType: 'image/png' };
   },

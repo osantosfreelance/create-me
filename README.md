@@ -78,7 +78,14 @@ touch laptop:
 - **Style presets.** One-tap style chips on the prompt screen. They combine
   with optional free text, which is appended as `<preset prompt>. <text>`.
   The server looks presets up **by id**, so the preset text can't be spoofed,
-  and the combined prompt still goes through the guardrails.
+  and the combined prompt still goes through the guardrails. The photo shrinks
+  to fit so the chips and Continue are visible without scrolling (on a
+  landscape iPad the photo sits left of the choices).
+- **Photo "transforming" while it loads.** The AI can't stream partial images,
+  so the loading screen shows the attendee's own framed photo with an animated
+  effect (slow colour shift, light sweep, sparkles) and status lines that move
+  on every few seconds ("Reading your features…", "Creating your Superhero
+  look…"). The dance question replaces it when the dance GIF is on.
 - **Two variants.** Every generation produces **two** images in parallel. The
   attendee picks one on the result screen, and an animated before/after wipe
   (plus a draggable slider) compares it with the original photo. The first
@@ -127,11 +134,13 @@ touch laptop:
   video** ("Your photo is taken", "Bonus: DANCE VIDEO", "not another photo"),
   so nobody thinks the kiosk went back to the photo camera. It first asks
   "Want to record a short boomerang dance video while you wait?": **No
-  thanks** switches to the plain loading spinner; **Yes** starts the dance.
+  thanks** switches to the loading screen (their photo transforming); **Yes** starts the dance.
   If the photos are ready before anyone answers, the question stays up for 5
   more seconds ("Your photo is ready! Showing it in N…"), then the photos show
   without a GIF. After a Yes, even a late one, the photos wait until the video
-  is finished. A "5-second dance
+  is finished. If the generation fails, the dance still finishes and its GIF
+  is kept: the error screen says so, and the retry with the same photo (Back
+  to Edit) offers it with the new photos without asking to dance again. A "5-second dance
   video starts in N" countdown (3, 5 or 10 s, operator setting) is followed by a
   5-second recording (10 fps, 480 px) with a red pulsing border, a
   "REC · DANCE VIDEO" badge, a progress bar and a large "N seconds left"
@@ -271,7 +280,9 @@ the configured default. The preview and export both increase scale or limit
 offset as needed to cover the PNG's transparent opening. While the menu is open
 the preview shows the live view of the camera selected in the **Camera**
 dropdown, cropped and mirrored exactly like the photo will be (it falls back
-to the configured sample, or a pattern, when no camera is available).
+to the configured sample, or a pattern, when no camera is available). The line
+under it names the camera that is actually live, so a chosen camera that could
+not be opened (and fell back) is obvious.
 
 Set the default per asset index with `photoZoom` in `config/kiosk.json`:
 `scale` is relative to the frame, and `marginTop` shifts the photo vertically
@@ -739,7 +750,8 @@ check, photo quality), settings shared live between two kiosks, the dance GIF
 (countdown, recording, GIF option, saving, portal/wall), progressive results with the background likeness grade
 and warnings, saving (the Save button's spinner, and a photo that arrives
 after another was saved), the portal and wall mode (including holding a just-saved photo until
-the kiosk starts over), "Change style" / "Start over" and the error
+the kiosk starts over), the prompt screen fitting iPad Safari without
+scrolling, the loading "transforming" effect, "Change style" / "Start over" and the error
 screen. Scenarios live in `e2e/scenarios.js`; add one there for every new
 feature. Options: `-- --only <name>` to run matching scenarios, `-- --headed`
 to watch. Set `E2E_BROWSER` to a Chrome/Edge executable if none is found;

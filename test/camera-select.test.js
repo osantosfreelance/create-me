@@ -12,8 +12,8 @@ test('lists only video inputs and names unlabeled cameras', () => {
     { kind: 'videoinput', deviceId: '', label: '' },
   ]);
   assert.deepEqual(cameras, [
-    { deviceId: 'front', label: 'Front Camera' },
-    { deviceId: 'usb', label: 'Camera 2' },
+    { deviceId: 'front', label: 'Front Camera', named: true },
+    { deviceId: 'usb', label: 'Camera 2', named: false },
   ]);
 });
 

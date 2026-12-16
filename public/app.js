@@ -130,6 +130,7 @@
   const PROGRESS_ORDER = progressSteps.map((el) => el.dataset.step);
 
   const fatalErrorText = document.getElementById('fatal-error-text');
+  const errorDanceKept = document.getElementById('error-dance-kept');
   const btnErrorBack = document.getElementById('btn-error-back');
   const btnErrorStartOver = document.getElementById('btn-error-start-over');
 
@@ -190,12 +191,17 @@
   const adminPreviewVideo = document.getElementById('admin-preview-video');
   const adminPreviewSource = document.getElementById('admin-preview-source');
   const adminPreviewStatus = document.getElementById('admin-preview-status');
+  const adminPreviewLive = document.getElementById('admin-preview-live');
+  const magicPhoto = document.getElementById('magic-photo');
+  const magicStatus = document.getElementById('magic-status');
   const adminFramingMessage = document.getElementById('admin-framing-message');
   const btnFramingSave = document.getElementById('btn-admin-framing-save');
   const btnFramingReset = document.getElementById('btn-admin-framing-reset');
   const btnAdminClose = document.getElementById('btn-admin-close');
 
   let mediaStream = null;
+  // { photo, gif }: the dance GIF filmed before a generation failed.
+  let keptDance = null;
   // False while the attract/login screens are up, so a camera that finishes
   // starting after the kiosk went idle is shut straight back off.
   let cameraWanted = false;
@@ -448,6 +454,63 @@
     screens[name].classList.add('active');
     updateProgress(name);
     if (name !== 'result') releaseWallSpotlight();
+    if (name !== 'loading') stopMagic();
+    fitStage();
+  }
+
+  // The prompt and loading screens stack controls under the square photo
+  // (e.g. 3 rows of style chips), so CSS estimates of that height can leave
+  // Continue below the fold. Measure the real overflow and shrink the photo
+  // by exactly that much so everything fits without scrolling.
+  const FIT_MIN_STAGE_PX = 160;
+  const fitWraps = [screens.prompt, screens.loading]
+    .map((screen) => ({ screen, wrap: typeof screen.querySelector === 'function' ? screen.querySelector('.preview-wrap') : null }))
+    .filter((entry) => entry.wrap && typeof entry.wrap.getBoundingClientRect === 'function');
+  function fitStage() {
+    if (typeof window.innerHeight !== 'number') return;
+    fitWraps.forEach((entry) => { entry.wrap.style.maxWidth = ''; });
+    const active = fitWraps.find((entry) => entry.screen.classList.contains('active'));
+    if (!active) return;
+    const { wrap } = active;
+    const root = document.scrollingElement || document.documentElement;
+    const overflow = root.scrollHeight - window.innerHeight;
+    const width = wrap.getBoundingClientRect().width;
+    if (overflow <= 0 || !width) return;
+    wrap.style.maxWidth = `${Math.max(FIT_MIN_STAGE_PX, Math.floor(width - overflow - 2))}px`;
+    // In the landscape grid the controls column can be the taller one; a
+    // smaller photo then saves nothing, so don't leave it shrunk.
+    if (root.scrollHeight - window.innerHeight >= overflow) wrap.style.maxWidth = '';
+  }
+  window.addEventListener('resize', () => fitStage());
+
+  // Gemini doesn't stream partial images, so while it works the attendee's
+  // own framed photo plays a "being transformed" animation (CSS) with
+  // rotating status lines — something to watch instead of a bare spinner.
+  const MAGIC_STEP_MS = 3500;
+  let magicTimer = null;
+  function startMagic(preset) {
+    stopMagic();
+    const steps = [
+      'Reading your features…',
+      'Keeping your expression…',
+      preset ? `Creating your ${preset.label} look…` : 'Creating your new look…',
+      'Mixing the colours…',
+      'Painting the details…',
+      'Adding the finishing touches…',
+    ];
+    let i = 0;
+    magicPhoto.src = capturedImageDataUrl || '';
+    magicStatus.textContent = steps[0];
+    screens.loading.classList.add('is-magic');
+    magicTimer = setInterval(() => {
+      i = Math.min(i + 1, steps.length - 1);
+      magicStatus.textContent = steps[i];
+    }, MAGIC_STEP_MS);
+  }
+  function stopMagic() {
+    clearInterval(magicTimer);
+    magicTimer = null;
+    screens.loading.classList.remove('is-magic');
   }
 
   // The error screen is reached from either generation or save, so it keeps the
@@ -1101,7 +1164,9 @@
   }
 
   function saveCameraChoice(choice) {
-    cameraChoice = choice ? { deviceId: choice.deviceId, label: choice.label } : null;
+    // Placeholder names ("Camera 2", shown before Safari reveals labels) must
+    // not be saved: matching on them later could pick a different camera.
+    cameraChoice = choice ? { deviceId: choice.deviceId, label: choice.named === false ? '' : choice.label } : null;
     writeSetting(STORAGE_KEYS.camera, cameraChoice ? JSON.stringify(cameraChoice) : null);
   }
 
@@ -1196,6 +1261,10 @@
     danceVideo.srcObject = stream;
     adminPreviewVideo.srcObject = stream;
     adminPreviewVideo.hidden = !stream;
+    // Name the camera actually streaming: a chosen camera that failed to open
+    // falls back to another one, and the operator must be able to see that.
+    const track = stream && stream.getVideoTracks()[0];
+    adminPreviewLive.textContent = track && track.label ? `Live camera: ${track.label}` : '';
     adminPreviewSource.textContent = stream
       ? 'Live view from the selected camera. No photo is taken.'
       : 'Uses the configured sample, or a pattern if no camera is available. No generations are used.';
@@ -1379,7 +1448,7 @@
   }
 
   // Offers the dance on the loading screen: the attendee taps Yes (countdown,
-  // then filming) or No (plain loading spinner). Returns { filmed, gif } —
+  // then filming) or No (loading screen with their photo transforming). Returns { filmed, gif } —
   // filmed resolves when the camera is free again, gif with a data: URL (or
   // null) — or null when the dance is off or there is no live camera picture.
   // Still unanswered when the photos are ready: see lastCallForDance.
@@ -1411,7 +1480,7 @@
       const yes = await state.choice;
       if (state.cancelled) return null;
       if (!yes) {
-        // Back to the plain loading spinner.
+        // Back to the loading screen (photo transforming).
         if (dance === state) stopDance();
         return null;
       }
@@ -1673,8 +1742,12 @@
 
     setGenerateBusy(true);
     promptError.hidden = true;
+    // A dance filmed for this same photo before a failed generation is kept
+    // and offered with the new results instead of asking to dance again.
+    const keptGif = keptDance && keptDance.photo === capturedImageDataUrl ? keptDance.gif : null;
+    startMagic(preset);
     showScreen('loading');
-    const danceRun = startDance();
+    const danceRun = keptGif ? null : startDance();
 
     const { mimeType, base64 } = dataUrlToParts(capturedImageDataUrl);
     const clientRequestId = makeClientRequestId();
@@ -1700,7 +1773,7 @@
           imageSize,
           faceImageBase64: faceReference ? faceReference.base64 : undefined,
           faceMimeType: faceReference ? faceReference.mimeType : undefined,
-          danceGif: Boolean(danceRun),
+          danceGif: Boolean(danceRun || keptGif),
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -1729,12 +1802,22 @@
         ids: ready.map((v) => v.index),
         identity: ready.map((v) => v.identity),
         pending: countPending(data),
-        gif: danceRun && dance === danceRun ? danceRun.gif : null,
+        gif: keptGif ? Promise.resolve(keptGif) : danceRun && dance === danceRun ? danceRun.gif : null,
       });
+      keptDance = null;
       if (!data.done && data.jobToken) followVariantJob(data.jobToken, data.version, variantFollowToken);
     } catch (err) {
       if (token !== generationToken) return;
+      // Never throw away a dance that was filmed (or is being filmed): let it
+      // finish and keep the GIF for the retry with the same photo.
+      let gif = keptGif;
+      if (danceRun && dance === danceRun && danceRun.phase !== 'asking') {
+        gif = await danceRun.gif;
+        if (token !== generationToken) return;
+      }
       stopDance();
+      keptDance = gif ? { photo: capturedImageDataUrl, gif } : null;
+      errorDanceKept.hidden = !gif;
       fatalErrorText.textContent = err.message || 'Something went wrong. Please try again.';
       showScreen('error');
     } finally {
@@ -2540,7 +2623,12 @@
     else if (camera) saveCameraChoice(camera);
     else return;
     cameraFellBack = false;
-    restartCamera();
+    // Also while the preview stream is still opening (restartCamera would
+    // skip that and leave the previously chosen camera on screen).
+    if (cameraNeeded()) {
+      stopCamera();
+      startCamera();
+    }
     // Each kiosk has its own cameras, so the choice stays on this iPad.
     adminCameraMessage.textContent = 'Camera saved on this kiosk.';
   });

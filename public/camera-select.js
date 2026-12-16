@@ -6,7 +6,10 @@ const cameraSelect = (() => {
   function listCameras(devices) {
     return (devices || [])
       .filter((d) => d && d.kind === 'videoinput' && d.deviceId)
-      .map((d, i) => ({ deviceId: d.deviceId, label: (d.label || '').trim() || `Camera ${i + 1}` }));
+      .map((d, i) => {
+        const label = (d.label || '').trim();
+        return { deviceId: d.deviceId, label: label || `Camera ${i + 1}`, named: Boolean(label) };
+      });
   }
 
   // Saved per kiosk as { deviceId, label }; either part may be empty.

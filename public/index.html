@@ -132,6 +132,13 @@
       <header class="app-header app-header--compact">
         <h1>CREATE ME</h1>
       </header>
+      <div id="magic" class="preview-wrap magic" aria-hidden="true">
+        <img id="magic-photo" alt="" />
+        <div class="magic-sweep"></div>
+        <div class="magic-sparkles"></div>
+        <img class="photo-frame" data-session-asset="photo-frame" alt="" hidden />
+      </div>
+      <p id="magic-status" class="magic-status" role="status"></p>
       <div class="spinner" aria-label="Generating"></div>
       <p>Generating your image&hellip; this can take up to 30 seconds.</p>
       <div id="dance" class="dance" hidden>
@@ -209,6 +216,7 @@
         <h1>CREATE ME</h1>
       </header>
       <p class="error-text" id="fatal-error-text">Something went wrong.</p>
+      <p id="error-dance-kept" class="error-dance-kept" hidden>&#128131; Your dance video is safe &mdash; tap <strong>Back to Edit</strong> and try again, it will be shown with your new photos.</p>
       <div class="controls">
         <button id="btn-error-back" class="btn btn-primary">Back to Edit</button>
         <button id="btn-error-start-over" class="btn btn-ghost">Start over</button>
@@ -337,6 +345,7 @@
           <img class="photo-frame" data-session-asset="photo-frame" alt="" hidden />
         </div>
         <p id="admin-preview-source" class="admin-quota-message">Uses the configured sample, or a pattern if no camera is available. No generations are used.</p>
+        <p id="admin-preview-live" class="admin-quota-message"></p>
         <p id="admin-preview-status" class="admin-quota-message" role="status"></p>
         <label for="admin-photo-scale">Photo scale (0.3–1.2)</label>
         <input id="admin-photo-scale" type="number" min="0.3" max="1.2" step="any" required />
