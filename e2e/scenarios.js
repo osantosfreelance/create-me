@@ -79,9 +79,12 @@ module.exports = [
       t.check('dance countdown defaults to 3 seconds', (await page.$eval('#admin-dance-countdown', (s) => s.value)) === '3');
       await page.select('#admin-dance-countdown', '10');
       await page.waitForFunction(() => /countdown set to 10 seconds\. Applies to every kiosk/.test(document.getElementById('admin-dance-message').textContent), { timeout: 5000 }).catch(() => {});
+      t.check('photo countdown defaults to 3 seconds', (await page.$eval('#admin-photo-countdown', (s) => s.value)) === '3');
+      await page.select('#admin-photo-countdown', '5');
+      await page.waitForFunction(() => /Photo countdown set to 5 seconds\. Applies to every kiosk/.test(document.getElementById('admin-photo-countdown-message').textContent), { timeout: 5000 }).catch(() => {});
       const shared = (await t.api('GET', '/api/kiosk-settings')).body.settings;
       t.check('menu changes are stored on the server', shared.identityCheck === 'strict' && shared.imageSize === '1K' &&
-        shared.mirror === false && shared.danceGif === true && shared.danceCountdown === 10 && shared.camera === null, json(shared));
+        shared.mirror === false && shared.danceGif === true && shared.danceCountdown === 10 && shared.photoCountdown === 5 && shared.camera === null, json(shared));
       await t.screenshot('menu');
       await t.closeOperatorMenu();
       t.check('camera released when the menu closes on the attract screen', await page.$eval('#admin-preview-video', (v) => !v.srcObject));
@@ -96,6 +99,19 @@ module.exports = [
       }));
       t.check('settings survive a reload', persisted.identity === 'strict' && persisted.size === '1K' && /off$/.test(persisted.mirror), json(persisted));
       await t.closeOperatorMenu();
+
+      // The photo countdown is its own setting (5s here, dance stays at 10s).
+      await t.setCredits(1);
+      await page.click('#screen-attract');
+      await page.waitForSelector('#screen-camera.active');
+      await page.waitForFunction(() => document.getElementById('video').videoWidth > 0, { timeout: 15000 });
+      const started = Date.now();
+      await page.click('#btn-take-photo');
+      await page.waitForFunction(() => document.getElementById('countdown-number').textContent !== '', { timeout: 5000 });
+      const first = await page.$eval('#countdown-number', (el) => el.textContent);
+      await page.waitForSelector('#screen-prompt.active', { timeout: 20000 });
+      const waited = Date.now() - started;
+      t.check('photo countdown uses the operator setting (5s)', first === '5' && waited >= 4500 && waited < 9000, json({ first, waited }));
     },
   },
 

@@ -70,7 +70,8 @@ touch laptop:
   opted into those by tapping Save, but you can set
   `"attractShowsRecentPhotos": false` in `config/kiosk.json` to show only
   samples. The camera is switched off while this screen shows.
-- **Capture countdown.** Take Photo runs a 3-2-1 countdown with beeps,
+- **Capture countdown.** Take Photo runs a countdown with beeps (3, 5 or
+  10 s, operator setting, default 3),
   followed by a flash and a shutter sound. The sounds are synthesised with
   WebAudio, so there are no audio files. They can be muted from the operator
   menu.
@@ -96,7 +97,8 @@ touch laptop:
    (off / lenient / balanced / strict — adds cost; the grade appears a few seconds after the photo),
    **Photo quality** (2K ~20s / 1K ~15s), **Dance GIF on/off**,
    **Enter/Exit fullscreen**, and **Sound on/off**.
-   Camera (matched by name), mirror, identity check, photo quality, dance GIF
+   Camera (matched by name), mirror, identity check, photo quality, photo
+   countdown, dance GIF
    (on/off and countdown) and sound are **shared by every kiosk using the same session code**: they are
    stored on the server, loaded whenever the kiosk starts, wakes from the
    attract screen or opens the menu, and pushed live to the other kiosks over
@@ -455,7 +457,7 @@ instance destroys its saved photos.
 
 0. **Attract** — the idle home screen (sample/recent photos + "Tap to start").
    Tapping it starts the camera, requests fullscreen and unlocks sound.
-1. **Camera** — live webcam preview. "Take Photo" runs a 3-2-1 countdown,
+1. **Camera** — live webcam preview. "Take Photo" runs a countdown (3 s by default),
    then flash + shutter, and captures a frame.
 2. **Prompt** — shows the captured photo with optional style preset chips and
    a text box to describe the desired look; "Retake" goes back. The primary

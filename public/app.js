@@ -37,6 +37,7 @@
     imageSize: 'createMe.imageSize',
     danceGif: 'createMe.danceGif',
     danceCountdown: 'createMe.danceCountdown',
+    photoCountdown: 'createMe.photoCountdown',
   };
 
   // Output resolution sent to the server (operator menu): 2K keeps the most
@@ -44,12 +45,13 @@
   const IMAGE_SIZES = ['2K', '1K'];
   const DEFAULT_IMAGE_SIZE = '2K';
   const parseImageSize = (value) => (IMAGE_SIZES.includes(value) ? value : DEFAULT_IMAGE_SIZE);
-  // Countdown before the dance video (operator menu, shared per session).
-  const DANCE_COUNTDOWNS = [3, 5, 10];
-  const DEFAULT_DANCE_COUNTDOWN = 3;
-  const parseDanceCountdown = (value) => {
+  // Countdowns before the photo and before the dance video (operator menu,
+  // shared per session), in seconds.
+  const COUNTDOWN_CHOICES = [3, 5, 10];
+  const DEFAULT_COUNTDOWN = 3;
+  const parseCountdown = (value) => {
     const n = Number(value);
-    return DANCE_COUNTDOWNS.includes(n) ? n : DEFAULT_DANCE_COUNTDOWN;
+    return COUNTDOWN_CHOICES.includes(n) ? n : DEFAULT_COUNTDOWN;
   };
 
   function readSetting(key) {
@@ -167,6 +169,8 @@
   const danceProgress = document.getElementById('dance-progress');
   const danceProgressBar = document.getElementById('dance-progress-bar');
   const adminDanceCountdown = document.getElementById('admin-dance-countdown');
+  const adminPhotoCountdown = document.getElementById('admin-photo-countdown');
+  const adminPhotoCountdownMessage = document.getElementById('admin-photo-countdown-message');
   const danceRec = document.getElementById('dance-rec');
   const danceStatus = document.getElementById('dance-status');
   const resultIdentityWarning = document.getElementById('result-identity-warning');
@@ -202,7 +206,8 @@
   let imageSize = parseImageSize(readSetting(STORAGE_KEYS.imageSize));
   // Film a boomerang GIF while the AI generates (operator setting).
   let danceGifEnabled = readSetting(STORAGE_KEYS.danceGif) !== '0';
-  let danceCountdownSeconds = parseDanceCountdown(readSetting(STORAGE_KEYS.danceCountdown));
+  let danceCountdownSeconds = parseCountdown(readSetting(STORAGE_KEYS.danceCountdown));
+  let photoCountdownSeconds = parseCountdown(readSetting(STORAGE_KEYS.photoCountdown));
   // Close-up of the attendee's face, cropped in the background right after
   // capture; resolves to { base64, mimeType } or null. In-memory only.
   let faceReferencePromise = null;
@@ -547,7 +552,8 @@
     writeSetting(STORAGE_KEYS.imageSize, imageSize === DEFAULT_IMAGE_SIZE ? null : imageSize);
     writeSetting(STORAGE_KEYS.mirror, cameraMirrored ? null : '0');
     writeSetting(STORAGE_KEYS.danceGif, danceGifEnabled ? null : '0');
-    writeSetting(STORAGE_KEYS.danceCountdown, danceCountdownSeconds === DEFAULT_DANCE_COUNTDOWN ? null : String(danceCountdownSeconds));
+    writeSetting(STORAGE_KEYS.danceCountdown, danceCountdownSeconds === DEFAULT_COUNTDOWN ? null : String(danceCountdownSeconds));
+    writeSetting(STORAGE_KEYS.photoCountdown, photoCountdownSeconds === DEFAULT_COUNTDOWN ? null : String(photoCountdownSeconds));
     writeSetting(STORAGE_KEYS.muted, muted ? '1' : null);
   }
 
@@ -561,7 +567,8 @@
     identityLevel = faceCrop.parseLevel(settings.identityCheck);
     imageSize = parseImageSize(settings.imageSize);
     danceGifEnabled = settings.danceGif !== false;
-    danceCountdownSeconds = parseDanceCountdown(settings.danceCountdown);
+    danceCountdownSeconds = parseCountdown(settings.danceCountdown);
+    photoCountdownSeconds = parseCountdown(settings.photoCountdown);
     muted = settings.muted === true;
     const mirror = settings.mirror !== false;
     if (mirror !== cameraMirrored) {
@@ -623,6 +630,7 @@
       mirror: cameraMirrored,
       danceGif: danceGifEnabled,
       danceCountdown: danceCountdownSeconds,
+      photoCountdown: photoCountdownSeconds,
       muted,
       camera: cameraChoice && cameraChoice.label ? { label: cameraChoice.label } : null,
       ...update,
@@ -1157,9 +1165,8 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Capture: 3-2-1 countdown, flash and shutter, then the frame grab.
+  // Capture: countdown (operator setting), flash and shutter, then the frame grab.
   // ---------------------------------------------------------------------------
-  const COUNTDOWN_FROM = 3;
   // Long enough for the flash to register before the screen changes.
   const FLASH_TO_PROMPT_MS = 350;
   let countdownTimer = null;
@@ -1180,7 +1187,7 @@
     unlockAudio();
     btnTakePhoto.disabled = true;
     countdownOverlay.hidden = false;
-    let n = COUNTDOWN_FROM;
+    let n = photoCountdownSeconds;
     const step = () => {
       if (n === 0) {
         countdownOverlay.hidden = true;
@@ -2328,6 +2335,7 @@
     adminIdentity.value = identityLevel;
     adminImageSize.value = imageSize;
     adminDanceCountdown.value = String(danceCountdownSeconds);
+    adminPhotoCountdown.value = String(photoCountdownSeconds);
     renderCameraOptions();
   }
 
@@ -2415,9 +2423,15 @@
   });
 
   adminDanceCountdown.addEventListener('change', () => {
-    danceCountdownSeconds = parseDanceCountdown(adminDanceCountdown.value);
+    danceCountdownSeconds = parseCountdown(adminDanceCountdown.value);
     adminDanceCountdown.value = String(danceCountdownSeconds);
     pushSharedSettings({ danceCountdown: danceCountdownSeconds }, adminDanceMessage, `Dance countdown set to ${danceCountdownSeconds} seconds.`);
+  });
+
+  adminPhotoCountdown.addEventListener('change', () => {
+    photoCountdownSeconds = parseCountdown(adminPhotoCountdown.value);
+    adminPhotoCountdown.value = String(photoCountdownSeconds);
+    pushSharedSettings({ photoCountdown: photoCountdownSeconds }, adminPhotoCountdownMessage, `Photo countdown set to ${photoCountdownSeconds} seconds.`);
   });
 
   if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
@@ -2439,6 +2453,8 @@
     adminImageSizeMessage.textContent = '';
     adminDanceCountdown.value = String(danceCountdownSeconds);
     adminDanceMessage.textContent = '';
+    adminPhotoCountdown.value = String(photoCountdownSeconds);
+    adminPhotoCountdownMessage.textContent = '';
     // Another kiosk may have changed the shared settings.
     refreshSharedSettings();
     // Live framing preview from the selected camera; opening it also unlocks

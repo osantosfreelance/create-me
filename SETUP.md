@@ -136,7 +136,7 @@ you used compose.
    (click the padlock/info icon in the address bar → Camera → Allow).
 3. Enter your **session code** once. The kiosk remembers it on this browser
    and opens on the **attract screen** ("Tap to start"). Tap it, then
-   **Take Photo** (a 3-2-1 countdown runs). Pick a style chip or enter a short
+   **Take Photo** (a countdown runs; 3 s by default, set in the operator menu). Pick a style chip or enter a short
    prompt (e.g. "add a wizard hat"), and click **Generate** to confirm that
    everything (Vertex AI auth, network, camera) works end to end before the
    event starts. You should get two variants to choose from.

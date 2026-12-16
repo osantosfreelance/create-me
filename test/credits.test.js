@@ -795,7 +795,7 @@ test('frame mapping uses the provided index-one asset and retains legacy fallbac
 test('shared kiosk settings are PIN-protected, per session and pushed live', async (t) => {
   const { dir, call } = await startCreditsApi(t, "require('./server/index');");
   // version 0 = nothing stored yet (kiosks keep their local settings).
-  const defaults = { identityCheck: 'balanced', imageSize: '2K', mirror: true, danceGif: true, danceCountdown: 3, muted: false, camera: null, version: 0 };
+  const defaults = { identityCheck: 'balanced', imageSize: '2K', mirror: true, danceGif: true, danceCountdown: 3, photoCountdown: 3, muted: false, camera: null, version: 0 };
   assert.deepEqual((await call('/api/kiosk-settings')).body.settings, defaults);
   assert.deepEqual((await call('/api/kiosk-config')).body.settings, defaults);
   const endpoint = '/api/operator/settings';
@@ -804,6 +804,7 @@ test('shared kiosk settings are PIN-protected, per session and pushed live', asy
   assert.equal((await call(endpoint, { pin: '2026', settings: { colour: 'red' } })).status, 400);
   assert.equal((await call(endpoint, { pin: '2026', settings: { mirror: 'no' } })).status, 400);
   assert.equal((await call(endpoint, { pin: '2026', settings: { danceCountdown: 4 } })).status, 400);
+  assert.equal((await call(endpoint, { pin: '2026', settings: { photoCountdown: 0 } })).status, 400);
   assert.equal((await call(endpoint, { pin: '2026', settings: { camera: { label: 'bad\nlabel' } } })).status, 400);
 
   // A second kiosk of the same session hears about the change straight away.
@@ -821,7 +822,7 @@ test('shared kiosk settings are PIN-protected, per session and pushed live', asy
   ws.send(JSON.stringify({ type: 'subscribe', sessionCode: 'demo' }));
   await subscribed;
 
-  const update = { mirror: false, danceGif: false, danceCountdown: 10, camera: { label: 'USB Capture' }, identityCheck: 'strict' };
+  const update = { mirror: false, danceGif: false, danceCountdown: 10, photoCountdown: 5, camera: { label: 'USB Capture' }, identityCheck: 'strict' };
   const expected = { ...defaults, ...update, version: 1 };
   assert.deepEqual(await call(endpoint, { pin: '2026', settings: update }), { status: 200, body: { settings: expected } });
   for (let i = 0; i < 50 && !pushed.length; i += 1) await new Promise((resolve) => setTimeout(resolve, 20));
@@ -834,8 +835,8 @@ test('shared kiosk settings are PIN-protected, per session and pushed live', asy
   assert.deepEqual(reset.body.settings, { ...expected, camera: null, version: 2 });
 
   // Failed PIN attempts share one budget across all operator endpoints
-  // (6 failures above + 4 here), so this endpoint doesn't add guesses.
-  for (let i = 0; i < 4; i += 1) assert.equal((await call('/api/operator/verify', { pin: 'wrong' })).status, 401);
+  // (7 failures above + 3 here), so this endpoint doesn't add guesses.
+  for (let i = 0; i < 3; i += 1) assert.equal((await call('/api/operator/verify', { pin: 'wrong' })).status, 401);
   assert.equal((await call(endpoint, { pin: '2026', settings: { muted: true } })).status, 429);
 });
 
