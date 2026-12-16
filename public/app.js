@@ -405,10 +405,45 @@
     updatePromptCount();
   }
 
+  // Photos this attendee saved: the wall holds the newest one until the
+  // kiosk leaves the result screen (start over, retake, change style, idle).
+  let wallSpotlight = null;
+
+  function sendWallRelease(sessionCode, ids) {
+    fetch('/api/wall/release', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Session-Code': sessionCode },
+      body: JSON.stringify({ ids }),
+      keepalive: true,
+    }).catch(() => {
+      // The server releases it on its own after a couple of minutes.
+    });
+  }
+
+  function releaseWallSpotlight() {
+    const spotlight = wallSpotlight;
+    wallSpotlight = null;
+    if (spotlight) sendWallRelease(spotlight.sessionCode, spotlight.ids);
+  }
+
+  // Called for every successful save, even one that finishes after the
+  // attendee moved on (Start over, new result), so the wall is never held for
+  // someone who already left.
+  function trackWallSpotlight(sessionCode, id, stillHere) {
+    if (typeof id !== 'string' || !id) return;
+    if (!stillHere) {
+      sendWallRelease(sessionCode, [id]);
+      return;
+    }
+    if (!wallSpotlight || wallSpotlight.sessionCode !== sessionCode) wallSpotlight = { sessionCode, ids: [] };
+    wallSpotlight.ids = [...wallSpotlight.ids, id].slice(-20);
+  }
+
   function showScreen(name) {
     Object.values(screens).forEach((el) => el.classList.remove('active'));
     screens[name].classList.add('active');
     updateProgress(name);
+    if (name !== 'result') releaseWallSpotlight();
   }
 
   // The error screen is reached from either generation or save, so it keeps the
@@ -2173,6 +2208,7 @@
         body: JSON.stringify({ imageBase64: base64, mimeType, sessionCode, saveReceipt: receipt }),
       });
       const data = await res.json();
+      if (res.ok && data) trackWallSpotlight(sessionCode, data.id, isCurrentResult() && screens.result.classList.contains('active'));
       if (!isCurrentResult()) return;
       if (!res.ok || typeof data.url !== 'string' || !data.url) {
         throw new Error(data.error || 'Could not save photo.');

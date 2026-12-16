@@ -222,7 +222,16 @@ it downloads the file. The raw image is at `/<uuid>/image`
   `/portal.html?wall=1`, which starts wall mode after login.
   - Each visible photo is shown with a large QR code for about 8 seconds,
     newest first.
-  - A newly saved photo interrupts the rotation with a "Just in!" badge.
+  - A newly saved photo interrupts the rotation with a "Just in!" badge and
+    stays on screen while the attendee is still on the kiosk's result screen.
+    When that kiosk moves on (Start over, Retake, Change style, idle reset),
+    the wall goes back to the rotation once the photo has been up for at
+    least 8 seconds. The server stops holding it after 2 minutes anyway, for
+    example if the kiosk tab was closed. A newer save from another kiosk takes
+    over the wall straight away.
+  - API: `POST /api/wall/release` with `{"ids": [...]}` (the kiosk's saved
+    photo ids). It only releases the held photo if it is one of those ids.
+    `GET /api/photos` also returns the held photo id as `spotlight`.
   - Press **Esc**, or use the faded × in the top-right corner, to exit.
 
 Because WebSocket subscribers are tracked in-process, the service must run as
@@ -722,7 +731,8 @@ checks the operator menu (camera, mirror and live framing preview, identity
 check, photo quality), settings shared live between two kiosks, the dance GIF
 (countdown, recording, GIF option, saving, portal/wall), progressive results with the background likeness grade
 and warnings, saving (including a photo that arrives after another was
-saved), the portal and wall mode, "Change style" / "Start over" and the error
+saved), the portal and wall mode (including holding a just-saved photo until
+the kiosk starts over), "Change style" / "Start over" and the error
 screen. Scenarios live in `e2e/scenarios.js`; add one there for every new
 feature. Options: `-- --only <name>` to run matching scenarios, `-- --headed`
 to watch. Set `E2E_BROWSER` to a Chrome/Edge executable if none is found;

@@ -13,7 +13,8 @@
  * every time a photo is saved for that session code, plus
  * `{"type":"photo-updated", id, hidden}` and `{"type":"photo-deleted", id}`
  * when an operator moderates one, letting the portal and wall update without
- * polling. Kiosks subscribe the same way and receive
+ * polling, and `{"type":"spotlight", id}` (id or null) when the photo the wall
+ * should hold changes (see wall-spotlight.js). Kiosks subscribe the same way and receive
  * `{"type":"settings", settings}` when an operator changes shared settings.
  *
  * Subscriber state is per-process, so the service must run as a single
@@ -76,6 +77,10 @@ function broadcastPhotoUpdated(sessionCode, { id, hidden }) {
 
 function broadcastPhotoDeleted(sessionCode, id) {
   broadcast(sessionCode, { type: 'photo-deleted', id });
+}
+
+function broadcastSpotlight(sessionCode, id) {
+  broadcast(sessionCode, { type: 'spotlight', id: id || null });
 }
 
 // Kiosks subscribe too, so operator settings changed on one kiosk apply to
@@ -175,4 +180,4 @@ function attachRealtime(server, { isValidSessionCode }) {
   return wss;
 }
 
-module.exports = { attachRealtime, broadcastPhoto, broadcastPhotoUpdated, broadcastPhotoDeleted, broadcastSettings };
+module.exports = { attachRealtime, broadcastPhoto, broadcastPhotoUpdated, broadcastPhotoDeleted, broadcastSettings, broadcastSpotlight };

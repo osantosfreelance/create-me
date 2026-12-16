@@ -39,7 +39,8 @@
  *
  * Wall mode (button, or ?wall=1 after login) is a full-screen slideshow of the
  * session's visible photos with a big QR code; a newly saved photo interrupts
- * the rotation with a "Just in!" badge.
+ * the rotation with a "Just in!" badge and stays up (the server's
+ * "spotlight") until the kiosk moves on, then the rotation resumes.
  */
 (function () {
   const screens = {
@@ -80,6 +81,10 @@
 
   const WALL_SLIDE_MS = 8000;
   const WALL_NEW_PHOTO_MS = 12000;
+  // A spotlighted photo stays at least this long, even if the kiosk moves on
+  // straight away, and at most this long if the release never arrives.
+  const WALL_SPOTLIGHT_MIN_MS = 8000;
+  const WALL_SPOTLIGHT_MAX_MS = 120000;
 
   const RECONNECT_BASE_DELAY_MS = 1000;
   const RECONNECT_MAX_DELAY_MS = 30000;
@@ -104,6 +109,10 @@
   let wallActive = false;
   let wallTimer = null;
   let wallCurrentId = null;
+  // Photo the server says the wall should hold (see wall-spotlight.js).
+  let spotlightId = null;
+  let wallHolding = false;
+  let wallShownAt = 0;
 
   function showScreen(name) {
     Object.values(screens).forEach((el) => el.classList.remove('active'));
@@ -407,8 +416,10 @@
     wallTimer = setTimeout(nextWallPhoto, ms);
   }
 
-  function showWallPhoto(photo, { isNew = false } = {}) {
+  function showWallPhoto(photo, { isNew = false, hold = false } = {}) {
     wallCurrentId = photo.id;
+    wallHolding = hold;
+    wallShownAt = Date.now();
     wall.classList.remove('is-empty');
     wallEmpty.hidden = true;
     wallPhoto.hidden = false;
@@ -418,7 +429,36 @@
     wallPhoto.src = `/${photo.id}/image`;
     wallBadge.hidden = !isNew;
     renderQrInto(wallQr, photoUrl(photo), 8);
-    scheduleWall(isNew ? WALL_NEW_PHOTO_MS : WALL_SLIDE_MS);
+    scheduleWall(hold ? WALL_SPOTLIGHT_MAX_MS : isNew ? WALL_NEW_PHOTO_MS : WALL_SLIDE_MS);
+  }
+
+  // Holds the spotlighted photo on the wall; when it is released, the
+  // rotation resumes once the photo has been up for WALL_SPOTLIGHT_MIN_MS.
+  function applySpotlight(id) {
+    const next = typeof id === 'string' && id ? id : null;
+    const changed = next !== spotlightId;
+    spotlightId = next;
+    if (!wallActive) return;
+    if (next) {
+      if (!changed) return;
+      const entry = photosById.get(next);
+      if (!entry || entry.photo.hidden) {
+        // Not in the list yet (or hidden): let the next update try again.
+        spotlightId = null;
+        return;
+      }
+      if (wallCurrentId === next) {
+        // Already on screen as "Just in!": just stop it rotating away.
+        wallHolding = true;
+        wallBadge.hidden = false;
+        scheduleWall(Math.max(0, WALL_SPOTLIGHT_MAX_MS - (Date.now() - wallShownAt)));
+      } else {
+        showWallPhoto(entry.photo, { isNew: true, hold: true });
+      }
+    } else if (wallHolding) {
+      wallHolding = false;
+      scheduleWall(Math.max(0, WALL_SPOTLIGHT_MIN_MS - (Date.now() - wallShownAt)));
+    }
   }
 
   function nextWallPhoto() {
@@ -453,11 +493,16 @@
       root.requestFullscreen().catch(() => {});
     }
     nextWallPhoto();
+    // Opened while an attendee is still looking at their saved photo.
+    const held = spotlightId;
+    spotlightId = null;
+    applySpotlight(held);
   }
 
   function exitWall() {
     if (!wallActive) return;
     wallActive = false;
+    wallHolding = false;
     clearTimeout(wallTimer);
     wall.hidden = true;
     document.body.classList.remove('wall-mode');
@@ -481,6 +526,7 @@
 
       galleryError.hidden = true;
       renderPhotos(data.photos || [], rebuild);
+      if ('spotlight' in data) applySpotlight(data.spotlight);
       if (poll) setConnectionState('polling', 'Live (polling)');
     } catch (err) {
       if (poll) {
@@ -575,6 +621,8 @@
         updatePhoto(message.id, message.hidden);
       } else if (message.type === 'photo-deleted') {
         removePhoto(message.id);
+      } else if (message.type === 'spotlight') {
+        applySpotlight(message.id);
       }
     });
 

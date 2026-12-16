@@ -439,4 +439,59 @@ module.exports = [
       t.check('"Start over" from the error screen resets', true);
     },
   },
+  {
+    name: 'wall-spotlight',
+    description: 'a just-saved photo stays on the wall until the kiosk starts over, then the rotation resumes',
+    async run(t) {
+      const { page } = t;
+      const photoIds = async () => {
+        const body = (await t.api('GET', '/api/photos')).body || {};
+        return (body.photos || []).map((p) => p.id);
+      };
+      const wallId = (wall) => wall.$eval('#wall-photo', (img) => img.getAttribute('src') || '');
+      await t.setCredits(2);
+      await t.openKiosk();
+      await t.takePhoto();
+      await t.generate('make me an astronaut');
+      t.check('first photo saves', (await t.save()) === '');
+      await page.click('#btn-save-modal-close');
+      const [firstId] = await photoIds();
+
+      const wallContext = await t.browser.createBrowserContext();
+      try {
+        const wall = await wallContext.newPage();
+        await wall.setViewport({ width: 1280, height: 720 });
+        await wall.goto(`${t.baseUrl}/portal.html`);
+        await wall.waitForSelector('#session-code-input', { visible: true });
+        await wall.type('#session-code-input', t.sessionCode);
+        await wall.click('#btn-session-code-submit');
+        await wall.waitForSelector('#gallery-grid img', { timeout: 10000 });
+        await wall.click('#btn-wall');
+        await wall.waitForFunction((id) => (document.getElementById('wall-photo').getAttribute('src') || '').includes(id), { timeout: 10000 }, firstId).catch(() => {});
+        t.check('wall opens on the photo the attendee is still looking at', (await wallId(wall)).includes(firstId), await wallId(wall));
+
+        await page.waitForFunction(() => document.querySelectorAll('#variant-picker button.variant-option:not(.is-pending)').length >= 2, { timeout: 20000 });
+        await page.click('#variant-picker button.variant-option:nth-child(2)');
+        t.check('second photo saves', (await t.save()) === '');
+        await page.click('#btn-save-modal-close');
+        const secondId = (await photoIds()).find((id) => id !== firstId);
+        await wall.waitForFunction((id) => (document.getElementById('wall-photo').getAttribute('src') || '').includes(id), { timeout: 8000 }, secondId).catch(() => {});
+        const shown = { src: await wallId(wall), badge: await wall.$eval('#wall-badge', (b) => !b.hidden) };
+        t.check('the newly saved photo jumps onto the wall with the badge', shown.src.includes(secondId) && shown.badge, json(shown));
+        await t.screenshot('wall-kiosk');
+        await wall.screenshot({ path: require('path').join(__dirname, 'output', 'wall-spotlight-wall.png') });
+
+        await sleep(15000);
+        t.check('it stays up while the attendee is on the result screen (15s)', (await wallId(wall)).includes(secondId), await wallId(wall));
+
+        await page.click('#btn-start-over');
+        const released = Date.now();
+        await wall.waitForFunction((id) => !(document.getElementById('wall-photo').getAttribute('src') || '').includes(id), { timeout: 15000 }, secondId).catch(() => {});
+        const after = Date.now() - released;
+        t.check('after Start over the wall goes back to the rotation', !(await wallId(wall)).includes(secondId) && after < 12000, `${after}ms`);
+      } finally {
+        await wallContext.close();
+      }
+    },
+  },
 ];

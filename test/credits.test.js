@@ -867,3 +867,26 @@ test('the dance GIF gets its own save allowance and must be a real GIF', async (
   assert.equal(withoutDance.status, 200);
   assert.equal((await call('/api/photos', { ...gif, saveReceipt: withoutDance.body.saveReceipt })).status, 403);
 });
+
+test('the wall holds a just-saved photo until that kiosk releases it', async (t) => {
+  const script = `const p = require.resolve('./server/gemini'); require.cache[p] = { id:p, filename:p, loaded:true, exports:{ generateImage:async () => ({ imageBase64:'YWJj', mimeType:'image/png' }), verifyIdentity:async () => 9, isConfigured:async () => true } }; require('./server/index');`;
+  const { call } = await startCreditsApi(t, script);
+  const image = { imageBase64: 'YWJj', mimeType: 'image/png' };
+  const spotlight = async () => (await call('/api/photos')).body.spotlight;
+  assert.equal((await call('/api/operator/credits', { pin: '2026', remaining: 2 })).status, 200);
+  assert.equal(await spotlight(), null);
+
+  const first = await call('/api/generate', { ...image, prompt: 'blue sky', identityCheck: 'off' });
+  const saved = await call('/api/photos', { ...image, saveReceipt: first.body.saveReceipt });
+  assert.equal(saved.status, 200);
+  assert.equal(await spotlight(), saved.body.id);
+
+  // Another kiosk's release (different ids) leaves it on the wall.
+  const other = await call('/api/wall/release', { ids: ['00000000-0000-4000-8000-000000000000'] });
+  assert.deepEqual([other.status, other.body.released], [200, false]);
+  assert.equal(await spotlight(), saved.body.id);
+
+  const mine = await call('/api/wall/release', { ids: [saved.body.id] });
+  assert.deepEqual([mine.status, mine.body.released], [200, true]);
+  assert.equal(await spotlight(), null);
+});

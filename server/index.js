@@ -29,7 +29,8 @@ const credits = require('./credits');
 const saveReceipts = new Map();
 const variantJobs = createJobStore();
 const { savePhoto, findPhoto, listPhotosForSession, setHidden, deletePhoto, UUID_PATTERN, MIME_EXTENSIONS } = storage;
-const { attachRealtime, broadcastPhoto, broadcastPhotoUpdated, broadcastPhotoDeleted, broadcastSettings } = require('./realtime');
+const { attachRealtime, broadcastPhoto, broadcastPhotoUpdated, broadcastPhotoDeleted, broadcastSettings, broadcastSpotlight } = require('./realtime');
+const wallSpotlight = require('./wall-spotlight');
 const { configForSession, findPreset, readFraming, writeFraming, validatePhotoZoom } = require('./kiosk-config');
 const kioskSettings = require('./kiosk-settings');
 
@@ -611,6 +612,9 @@ app.post('/api/photos', saveLimiter, sessionCodeMiddleware, async (req, res) => 
     // Push to any operator portals watching this session so their gallery
     // updates without a manual refresh.
     broadcastPhoto(sessionCode, { id, createdAt });
+    // The wall holds the new photo until the kiosk moves on.
+    wallSpotlight.setSpotlight(sessionCode, id);
+    broadcastSpotlight(sessionCode, id);
 
     res.json({ id, url });
   } catch (err) {
@@ -624,7 +628,8 @@ app.get('/api/photos', sessionCodeMiddleware, async (req, res) => {
   try {
     const { sessionCode } = resolveSession(req);
     const photos = await listPhotosForSession(sessionCode);
-    res.json({ photos });
+    // Polling walls (no WebSocket) learn the spotlight from here.
+    res.json({ photos, spotlight: wallSpotlight.getSpotlight(sessionCode) });
   } catch (err) {
     console.error(`[${req.requestId}] list-photos:failed`, err.message);
     res.status(500).json({ error: 'Could not load saved photos.' });
@@ -653,6 +658,7 @@ app.patch('/api/photos/:id', moderationLimiter, sessionCodeMiddleware, async (re
     if (!updated) return res.status(404).json({ error: 'Photo not found.' });
     console.log(`[${req.requestId}] moderate:${hidden ? 'hide' : 'unhide'} id=${updated.id}`);
     broadcastPhotoUpdated(sessionCode, updated);
+    if (hidden && wallSpotlight.releaseSpotlight(sessionCode, [updated.id])) broadcastSpotlight(sessionCode, null);
     res.json(updated);
   } catch (err) {
     console.error(`[${req.requestId}] moderate:update-failed`, err.message);
@@ -667,11 +673,27 @@ app.delete('/api/photos/:id', moderationLimiter, sessionCodeMiddleware, async (r
     if (!deleted) return res.status(404).json({ error: 'Photo not found.' });
     console.log(`[${req.requestId}] moderate:delete id=${req.params.id}`);
     broadcastPhotoDeleted(sessionCode, req.params.id);
+    if (wallSpotlight.releaseSpotlight(sessionCode, [req.params.id])) broadcastSpotlight(sessionCode, null);
     res.json({ ok: true });
   } catch (err) {
     console.error(`[${req.requestId}] moderate:delete-failed`, err.message);
     res.status(500).json({ error: 'Could not delete photo.' });
   }
+});
+
+// Kiosk moved on (start over, retake, new shot, idle reset): the wall can go
+// back to rotating. Only releases if the spotlight is one of this kiosk's
+// saved photos, so it never cuts short another kiosk's newer save.
+const MAX_RELEASE_IDS = 20;
+app.post('/api/wall/release', moderationLimiter, sessionCodeMiddleware, (req, res) => {
+  const ids = req.body && req.body.ids;
+  if (!Array.isArray(ids) || ids.length > MAX_RELEASE_IDS || !ids.every((id) => typeof id === 'string' && UUID_PATTERN.test(id))) {
+    return res.status(400).json({ error: 'Invalid photo ids.' });
+  }
+  const { sessionCode } = resolveSession(req);
+  const released = wallSpotlight.releaseSpotlight(sessionCode, ids);
+  if (released) broadcastSpotlight(sessionCode, null);
+  res.json({ released });
 });
 
 // QR/link target. `/<uuid>` serves a small viewer page with a Download
