@@ -3,13 +3,10 @@
 /**
  * Operator settings shared by every kiosk using the same session code
  * (identity check, photo quality, mirror, photo countdown, dance GIF and its
- * countdown, camera, sound). Stored
+ * countdown, sound). The camera is not shared: each kiosk picks its own. Stored
  * per session under <DATA_DIR>/settings/<sha256(sessionCode)>.json — the same
  * durable volume as saved photos — so a second iPad, or a reloaded one, picks
  * up what the operator set on another kiosk.
- *
- * The camera is matched by its label on each kiosk ("USB Capture",
- * "Front Camera"), because device ids differ per device.
  *
  * Every save bumps `version` (0 = nothing stored yet), so kiosks can drop
  * responses or pushes that arrive out of order, and keep their own local
@@ -25,7 +22,6 @@ const settingsDir = path.join(process.env.DATA_DIR || path.join(__dirname, '..',
 const IDENTITY_CHECKS = ['off', 'lenient', 'balanced', 'strict'];
 const IMAGE_SIZES = ['2K', '1K'];
 const COUNTDOWNS = [3, 5, 10];
-const MAX_CAMERA_LABEL = 120;
 
 const DEFAULTS = Object.freeze({
   identityCheck: 'balanced',
@@ -35,15 +31,7 @@ const DEFAULTS = Object.freeze({
   danceCountdown: 3,
   photoCountdown: 3,
   muted: false,
-  camera: null,
 });
-
-function sanitizeCamera(value) {
-  if (value === null) return { ok: true, value: null };
-  const label = value && typeof value.label === 'string' ? value.label.trim() : '';
-  if (!label || label.length > MAX_CAMERA_LABEL || /[\u0000-\u001f]/.test(label)) return { ok: false };
-  return { ok: true, value: { label } };
-}
 
 /**
  * Validates a partial update. Unknown keys are rejected so a typo never
@@ -74,12 +62,6 @@ function validateUpdate(update) {
         if (typeof raw !== 'boolean') return { ok: false, error: `Invalid ${key} setting.` };
         value[key] = raw;
         break;
-      case 'camera': {
-        const camera = sanitizeCamera(raw);
-        if (!camera.ok) return { ok: false, error: 'Invalid camera setting.' };
-        value[key] = camera.value;
-        break;
-      }
       default:
         return { ok: false, error: 'Unknown setting.' };
     }

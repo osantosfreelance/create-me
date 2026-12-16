@@ -269,6 +269,7 @@
         <label for="admin-camera">Camera</label>
         <select id="admin-camera"></select>
         <button id="btn-admin-mirror" class="btn btn-secondary" type="button">Mirror camera: on</button>
+        <p class="admin-quota-message">The camera is saved on this kiosk only; mirroring is shared.</p>
         <p id="admin-camera-message" role="status" class="admin-quota-message"></p>
       </div>
       <div class="admin-quota">
@@ -314,7 +315,7 @@
         </select>
         <p id="admin-dance-message" role="status" class="admin-quota-message"></p>
       </div>
-      <p class="admin-quota-message">Settings above are shared by every kiosk using this session code.</p>
+      <p class="admin-quota-message">Settings above (except the camera) are shared by every kiosk using this session code.</p>
       <form id="admin-framing" class="admin-quota">
         <div class="admin-framing-preview" aria-label="Framing preview">
           <div id="admin-preview-photo" class="admin-preview-photo"><img id="admin-preview-sample" alt="" hidden /><video id="admin-preview-video" autoplay playsinline muted hidden></video></div>

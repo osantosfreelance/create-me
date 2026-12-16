@@ -97,14 +97,15 @@ touch laptop:
    (off / lenient / balanced / strict — adds cost; the grade appears a few seconds after the photo),
    **Photo quality** (2K ~20s / 1K ~15s), **Dance GIF on/off**,
    **Enter/Exit fullscreen**, and **Sound on/off**.
-   Camera (matched by name), mirror, identity check, photo quality, photo
-   countdown, dance GIF
+   Mirror, identity check, photo quality, photo countdown, dance GIF
    (on/off and countdown) and sound are **shared by every kiosk using the same session code**: they are
    stored on the server, loaded whenever the kiosk starts, wakes from the
    attract screen or opens the menu, and pushed live to the other kiosks over
    the WebSocket. If the server can't be reached, the change applies to that
    kiosk only. Until an operator saves a setting for a session, each kiosk
    keeps its own; the first save shares that kiosk's whole setup.
+   The **camera** is the exception: it is saved on each kiosk only, since
+   every iPad has its own cameras (e.g. one with a USB capture card).
    The PIN comes from the `OPERATOR_PIN` environment variable (digits, up to 12) and is
   checked server-side, with rate limiting. **If `OPERATOR_PIN` is not set, the
   menu is disabled.** To change sessions you then have to clear the site data

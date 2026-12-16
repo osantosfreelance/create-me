@@ -9,8 +9,7 @@ const cameraSelect = (() => {
       .map((d, i) => ({ deviceId: d.deviceId, label: (d.label || '').trim() || `Camera ${i + 1}` }));
   }
 
-  // A label-only choice ({ deviceId: '', label }) comes from another kiosk via
-  // the shared settings: device ids differ per iPad, so it is matched by label.
+  // Saved per kiosk as { deviceId, label }; either part may be empty.
   function parseSaved(value) {
     try {
       const saved = JSON.parse(value);

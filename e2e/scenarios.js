@@ -84,7 +84,7 @@ module.exports = [
       await page.waitForFunction(() => /Photo countdown set to 5 seconds\. Applies to every kiosk/.test(document.getElementById('admin-photo-countdown-message').textContent), { timeout: 5000 }).catch(() => {});
       const shared = (await t.api('GET', '/api/kiosk-settings')).body.settings;
       t.check('menu changes are stored on the server', shared.identityCheck === 'strict' && shared.imageSize === '1K' &&
-        shared.mirror === false && shared.danceGif === true && shared.danceCountdown === 10 && shared.photoCountdown === 5 && shared.camera === null, json(shared));
+        shared.mirror === false && shared.danceGif === true && shared.danceCountdown === 10 && shared.photoCountdown === 5 && !('camera' in shared), json(shared));
       await t.screenshot('menu');
       await t.closeOperatorMenu();
       t.check('camera released when the menu closes on the attract screen', await page.$eval('#admin-preview-video', (v) => !v.srcObject));

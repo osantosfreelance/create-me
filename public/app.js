@@ -575,13 +575,6 @@
       cameraMirrored = mirror;
       applyCameraMirror();
     }
-    // Cameras are shared by label: device ids differ on every iPad.
-    const label = settings.camera && typeof settings.camera.label === 'string' ? settings.camera.label : '';
-    if (label !== (cameraChoice ? cameraChoice.label : '')) {
-      saveCameraChoice(label ? { deviceId: '', label } : null);
-      cameraFellBack = false;
-      restartCameraWhenIdle();
-    }
     cacheSettingsLocally();
     if (!adminModal.hidden) syncAdminFields();
   }
@@ -632,7 +625,6 @@
       danceCountdown: danceCountdownSeconds,
       photoCountdown: photoCountdownSeconds,
       muted,
-      camera: cameraChoice && cameraChoice.label ? { label: cameraChoice.label } : null,
       ...update,
     };
     try {
@@ -2392,7 +2384,8 @@
     else return;
     cameraFellBack = false;
     restartCamera();
-    pushSharedSettings({ camera: camera ? { label: camera.label } : null }, adminCameraMessage, 'Camera saved.');
+    // Each kiosk has its own cameras, so the choice stays on this iPad.
+    adminCameraMessage.textContent = 'Camera saved on this kiosk.';
   });
 
   btnAdminMirror.addEventListener('click', () => {
