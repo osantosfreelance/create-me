@@ -480,8 +480,9 @@ instance destroys its saved photos.
    generating two variants in parallel. Credentials never reach the browser.
 4. **Result** — a before/after wipe reveals the AI version; the attendee picks
    one of the two variants and can drag across the photo to compare. "Change style"
-   returns to the prompt to tweak and regenerate, "Start over" starts over and
-   "Save" persists the chosen variant and shows a QR code.
+   returns to the prompt to tweak and regenerate, "Start over" clears everything
+   and goes straight to the camera for the next person (the attract slideshow
+   only comes back after inactivity) and "Save" persists the chosen variant and shows a QR code.
 5. After 75 seconds of inactivity a "Still there?" countdown appears; at 90
    seconds the kiosk clears everything and returns to the attract screen.
 

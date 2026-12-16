@@ -413,8 +413,19 @@ module.exports = [
       t.check('second generation works', t.requests.generate.length === 2);
 
       await page.click('#btn-start-over');
-      await page.waitForSelector('#screen-attract.active');
-      t.check('"Start over" returns to the attract screen', true);
+      await page.waitForSelector('#screen-camera.active', { timeout: 5000 }).catch(() => {});
+      const next = await page.evaluate(() => ({
+        camera: document.getElementById('screen-camera').classList.contains('active'),
+        attract: document.getElementById('screen-attract').classList.contains('active'),
+        prompt: document.getElementById('prompt-input').value,
+        captured: document.getElementById('captured-photo').getAttribute('src') || '',
+      }));
+      t.check('"Start over" goes straight to the camera for the next photo', next.camera && !next.attract, json(next));
+      t.check('"Start over" clears the previous attendee', next.prompt === '' && !next.captured.startsWith('data:'), json(next));
+      await page.waitForFunction(() => document.getElementById('video').videoWidth > 0, { timeout: 15000 }).catch(() => {});
+      await sleep(1000);
+      t.check('camera is live and stays on the camera screen', await page.evaluate(() =>
+        document.getElementById('screen-camera').classList.contains('active') && document.getElementById('video').videoWidth > 0));
     },
   },
   {
@@ -469,8 +480,8 @@ module.exports = [
       t.check('"Back to Edit" returns to the prompt', true);
       await t.generate('make me a knight', { expectScreen: 'error' });
       await page.click('#btn-error-start-over');
-      await page.waitForSelector('#screen-attract.active');
-      t.check('"Start over" from the error screen resets', true);
+      await page.waitForSelector('#screen-camera.active', { timeout: 5000 }).catch(() => {});
+      t.check('"Start over" from the error screen goes to the camera', await page.$eval('#screen-camera', (el) => el.classList.contains('active')));
     },
   },
   {

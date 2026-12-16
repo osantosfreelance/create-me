@@ -914,6 +914,10 @@
     // First attendee tap: the gesture browsers require for audio and fullscreen.
     unlockAudio();
     if (window.kioskShell) window.kioskShell.enterFullscreen();
+    enterCamera();
+  }
+
+  function enterCamera() {
     stopAttractLoop();
     showScreen('camera');
     cameraWanted = true;
@@ -2155,9 +2159,28 @@
     saveError.hidden = true;
   }
 
+  // Automatic resets (idle, save dialog countdown): nobody is at the kiosk,
+  // so go back to the attract slideshow.
   function startOver() {
     clearAttendeeState();
     enterAttract();
+  }
+
+  // "Start over" buttons: the next person is ready, so go straight to the
+  // camera. Falls back to the attract screen (with its error) if no
+  // generations are left.
+  async function startNextPhoto() {
+    clearAttendeeState();
+    cancelCountdown();
+    enterCamera();
+    try {
+      await requireCredits();
+    } catch (err) {
+      if (!screens.camera.classList.contains('active') || countdownTimer) return;
+      enterAttract();
+      attractCreditError.textContent = err.message || 'Could not check remaining generations.';
+      attractCreditError.hidden = false;
+    }
   }
 
   // Used by both "Back to Edit" (generation failure) and "Change style"
@@ -2657,11 +2680,11 @@
   btnTakePhoto.addEventListener('click', startCountdown);
   btnRetake.addEventListener('click', () => showScreen('camera'));
   btnGenerate.addEventListener('click', generate);
-  btnStartOver.addEventListener('click', startOver);
+  btnStartOver.addEventListener('click', startNextPhoto);
   btnRegenerate.addEventListener('click', backToPromptScreen);
   btnSave.addEventListener('click', saveResult);
   btnErrorBack.addEventListener('click', backToPromptScreen);
-  btnErrorStartOver.addEventListener('click', startOver);
+  btnErrorStartOver.addEventListener('click', startNextPhoto);
   btnSaveModalClose.addEventListener('click', hideSaveModal);
   document.getElementById('btn-still-here').addEventListener('click', resetIdleTimer);
 
