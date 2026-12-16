@@ -730,8 +730,8 @@ no cost), drives the kiosk in a headless Edge/Chrome with a fake camera and
 checks the operator menu (camera, mirror and live framing preview, identity
 check, photo quality), settings shared live between two kiosks, the dance GIF
 (countdown, recording, GIF option, saving, portal/wall), progressive results with the background likeness grade
-and warnings, saving (including a photo that arrives after another was
-saved), the portal and wall mode (including holding a just-saved photo until
+and warnings, saving (the Save button's spinner, and a photo that arrives
+after another was saved), the portal and wall mode (including holding a just-saved photo until
 the kiosk starts over), "Change style" / "Start over" and the error
 screen. Scenarios live in `e2e/scenarios.js`; add one there for every new
 feature. Options: `-- --only <name>` to run matching scenarios, `-- --headed`

@@ -417,6 +417,40 @@ module.exports = [
       t.check('"Start over" returns to the attract screen', true);
     },
   },
+  {
+    name: 'save-spinner',
+    description: 'Save shows a spinner while the photo uploads, then goes back to "Save"',
+    async run(t) {
+      const { page } = t;
+      await t.setCredits(1);
+      await t.openKiosk();
+      await t.takePhoto();
+      await t.generate('make me an astronaut');
+      // Make the upload slow enough to see the busy state.
+      await page.evaluate(() => {
+        const realFetch = window.fetch;
+        window.fetch = async (url, options) => {
+          if (url === '/api/photos' && options && options.method === 'POST') await new Promise((r) => setTimeout(r, 2000));
+          return realFetch(url, options);
+        };
+      });
+      const button = () => page.$eval('#btn-save', (b) => ({
+        text: b.textContent.trim(),
+        spinner: Boolean(b.querySelector('.btn-spinner')),
+        saving: b.classList.contains('is-saving'),
+        disabled: b.disabled,
+        opacity: getComputedStyle(b).opacity,
+      }));
+      await page.click('#btn-save');
+      await sleep(500);
+      const busy = await button();
+      t.check('Save shows a spinner and "Saving…" while uploading', busy.spinner && busy.saving && busy.disabled && busy.text === 'Saving…' && busy.opacity === '1', json(busy));
+      await t.screenshot('saving');
+      await page.waitForSelector('#save-qr svg, #save-qr img', { timeout: 15000 });
+      const done = await button();
+      t.check('button goes back to "Save" when the save finishes', !done.spinner && !done.saving && !done.disabled && done.text === 'Save', json(done));
+    },
+  },
 
   {
     name: 'generation-failure',

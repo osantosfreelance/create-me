@@ -116,6 +116,7 @@
   const btnStartOver = document.getElementById('btn-start-over');
   const btnRegenerate = document.getElementById('btn-regenerate');
   const btnSave = document.getElementById('btn-save');
+  const SAVE_LABEL = btnSave.textContent;
   const saveError = document.getElementById('save-error');
 
   const saveModal = document.getElementById('save-modal');
@@ -1760,7 +1761,7 @@
     gifPending = Boolean(gif);
     savedVariantUrls = {};
     savedVariantErrors = {};
-    btnSave.disabled = false;
+    setSaveBusy(false);
     compareEnabled = compare;
     selectedVariantIndex = 0;
     refreshResultChrome();
@@ -2129,7 +2130,7 @@
     savedVariantUrls = {};
     savedVariantErrors = {};
     selectedVariantIndex = 0;
-    btnSave.disabled = false;
+    setSaveBusy(false);
     setGenerateBusy(false);
     cancelCountdown();
     cancelAnimationFrame(revealFrame);
@@ -2172,6 +2173,19 @@
     showScreen('prompt');
   }
 
+  // Saving can take a few seconds (composing the frame + upload): show a
+  // spinner in the button so attendees don't tap again or walk away.
+  function setSaveBusy(busy) {
+    btnSave.disabled = busy;
+    btnSave.classList.toggle('is-saving', busy);
+    btnSave.setAttribute('aria-busy', String(busy));
+    if (busy) {
+      btnSave.innerHTML = '<span class="btn-spinner" aria-hidden="true"></span>Saving…';
+    } else {
+      btnSave.textContent = SAVE_LABEL;
+    }
+  }
+
   async function saveResult() {
     if (!resultImageDataUrl || !currentSessionCode || btnSave.disabled) return;
     saveError.hidden = true;
@@ -2189,12 +2203,12 @@
     const isCurrentResult = () => savedVariantUrls === savedUrls && currentSessionCode === sessionCode;
     const isSelectedResult = () => isCurrentResult() && resultVariantIds[selectedVariantIndex] === variantId
       && screens.result.classList.contains('active');
-    btnSave.disabled = true;
+    if (savedUrls[variantId]) {
+      showSaveModal(savedUrls[variantId]);
+      return;
+    }
+    setSaveBusy(true);
     try {
-      if (savedUrls[variantId]) {
-        showSaveModal(savedUrls[variantId]);
-        return;
-      }
       // The dance GIF is saved as-is: its frame and watermark are baked in.
       const composed = isGif ? imageDataUrl : (await getComposedResultImage()) || imageDataUrl;
       if (!isCurrentResult()) return;
@@ -2225,7 +2239,7 @@
         }
       }
     } finally {
-      if (isCurrentResult()) btnSave.disabled = false;
+      if (isCurrentResult()) setSaveBusy(false);
     }
   }
 
