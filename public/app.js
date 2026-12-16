@@ -177,6 +177,9 @@
   const danceTimerNumber = document.getElementById('dance-timer-number');
   const danceDone = document.getElementById('dance-done');
   const danceStatus = document.getElementById('dance-status');
+  const danceAsk = document.getElementById('dance-ask');
+  const btnDanceYes = document.getElementById('btn-dance-yes');
+  const btnDanceNo = document.getElementById('btn-dance-no');
   const resultIdentityWarning = document.getElementById('result-identity-warning');
   const resultIdentityChecking = document.getElementById('result-identity-checking');
   const adminFraming = document.getElementById('admin-framing');
@@ -1343,16 +1346,21 @@
   const DANCE_MAX_BYTES = 9 * 1024 * 1024;
   // How long "DONE! You can stop dancing" stays before the camera is released.
   const DANCE_DONE_MS = 1200;
+  // Photos ready but the dance question still unanswered: keep asking this
+  // long (with a countdown) before showing the photos without a GIF.
+  const DANCE_ASK_GRACE_S = 5;
   let dance = null;
 
   function danceIsFilming() {
-    return Boolean(dance && (dance.phase === 'countdown' || dance.phase === 'recording'));
+    // 'asking' too: the live preview is on screen and Yes starts filming.
+    return Boolean(dance && (dance.phase === 'asking' || dance.phase === 'countdown' || dance.phase === 'recording'));
   }
 
   function stopDance() {
     const state = dance;
     dance = null;
     danceBox.hidden = true;
+    danceAsk.hidden = true;
     danceRec.hidden = true;
     danceProgress.hidden = true;
     danceCountdownBox.hidden = true;
@@ -1363,20 +1371,24 @@
     screens.loading.classList.remove('is-dancing');
     if (!state) return;
     state.cancelled = true;
+    if (state.resolveChoice) state.resolveChoice(false);
     state.timers.forEach(clearTimeout);
     state.timers.clear();
     state.resolveFilmed();
     flushDeferredCameraRestart();
   }
 
-  // Starts the dance on the loading screen. Returns { filmed, gif } — filmed
-  // resolves when the camera is free again, gif with a data: URL (or null) —
-  // or null when the dance is off or there is no live camera picture.
+  // Offers the dance on the loading screen: the attendee taps Yes (countdown,
+  // then filming) or No (plain loading spinner). Returns { filmed, gif } —
+  // filmed resolves when the camera is free again, gif with a data: URL (or
+  // null) — or null when the dance is off or there is no live camera picture.
+  // Still unanswered when the photos are ready: see lastCallForDance.
   function startDance() {
     stopDance();
     if (!danceGifEnabled || !window.gifEncoder || !mediaStream) return null;
-    const state = { phase: 'countdown', cancelled: false, timers: new Set() };
+    const state = { phase: 'asking', cancelled: false, timers: new Set() };
     state.filmed = new Promise((resolve) => { state.resolveFilmed = resolve; });
+    state.choice = new Promise((resolve) => { state.resolveChoice = resolve; });
     dance = state;
     const wait = (ms) => new Promise((resolve) => {
       const timer = setTimeout(() => {
@@ -1391,12 +1403,24 @@
     danceRec.hidden = true;
     danceProgress.hidden = true;
     danceProgressBar.style.width = '0%';
-    danceStage.classList.add('is-countdown');
-    danceStatus.textContent = 'Get ready to dance! 🕺💃';
+    danceAsk.hidden = false;
+    danceStatus.textContent = 'Your AI photo is being made. Tap Yes to dance while you wait!';
     danceVideo.play().catch(() => {});
 
     const film = async () => {
+      const yes = await state.choice;
+      if (state.cancelled) return null;
+      if (!yes) {
+        // Back to the plain loading spinner.
+        if (dance === state) stopDance();
+        return null;
+      }
+      state.phase = 'countdown';
+      danceAsk.hidden = true;
+      danceStage.classList.add('is-countdown');
+      danceStatus.textContent = 'Get ready to dance! 🕺💃';
       const [frameImage, watermark] = await Promise.all([photoFrameImagePromise, watermarkImagePromise]);
+      if (state.cancelled) return null;
       danceCountdownBox.hidden = false;
       for (let n = danceCountdownSeconds; n > 0; n -= 1) {
         if (state.cancelled) return null;
@@ -1492,6 +1516,40 @@
       if (!state.cancelled) state.phase = 'done';
     });
     return state;
+  }
+
+  function answerDance(yes) {
+    if (dance && dance.phase === 'asking') dance.resolveChoice(yes);
+  }
+
+  // The photos are ready but nobody answered yet: a short last call. Resolves
+  // true if they tapped Yes (the photos then wait for the video), false on No,
+  // time-out or cancel.
+  function lastCallForDance(state) {
+    let left = DANCE_ASK_GRACE_S;
+    const render = () => {
+      danceStatus.textContent = `✅ Your photo is ready! Showing it in ${left}… (tap Yes to dance first)`;
+    };
+    render();
+    const timeout = new Promise((resolve) => {
+      const tick = () => {
+        const timer = setTimeout(() => {
+          state.timers.delete(timer);
+          // Answered (or cancelled): stop counting so it can't overwrite the dance status.
+          if (state.phase !== 'asking' || state.cancelled) return;
+          left -= 1;
+          if (left <= 0) {
+            resolve(false);
+            return;
+          }
+          render();
+          tick();
+        }, 1000);
+        state.timers.add(timer);
+      };
+      tick();
+    });
+    return Promise.race([state.choice, timeout]);
   }
 
   // Draws one GIF frame exactly like the saved photos: the (mirrored) square
@@ -1655,6 +1713,12 @@
       const ready = readyVariants(data);
       if (!ready.length) throw new Error('The AI did not return an image. Please try again.');
 
+      if (danceRun && dance === danceRun && danceRun.phase === 'asking') {
+        const yes = await lastCallForDance(danceRun);
+        if (token !== generationToken) return;
+        // No answer in time: just show the photos.
+        if (!yes && dance === danceRun) stopDance();
+      }
       // Never cut a dance short: the photo waits until filming is over.
       if (danceRun) await danceRun.filmed;
       if (token !== generationToken) return;
@@ -2681,6 +2745,11 @@
   btnRetake.addEventListener('click', () => showScreen('camera'));
   btnGenerate.addEventListener('click', generate);
   btnStartOver.addEventListener('click', startNextPhoto);
+  btnDanceYes.addEventListener('click', () => {
+    unlockAudio();
+    answerDance(true);
+  });
+  btnDanceNo.addEventListener('click', () => answerDance(false));
   btnRegenerate.addEventListener('click', backToPromptScreen);
   btnSave.addEventListener('click', saveResult);
   btnErrorBack.addEventListener('click', backToPromptScreen);

@@ -179,6 +179,20 @@ module.exports = [
       const started = Date.now();
       await page.click('#btn-generate');
       await page.waitForSelector('#screen-loading.active');
+      await page.waitForSelector('#dance-ask:not([hidden])', { timeout: 3000 }).catch(() => {});
+      const ask = await page.evaluate(() => ({
+        question: document.getElementById('dance-ask').textContent.replace(/\s+/g, ' ').trim(),
+        counting: document.getElementById('dance-count').textContent,
+        rec: !document.getElementById('dance-rec').hidden,
+      }));
+      t.check('asks first whether they want a dance video (nothing recording yet)',
+        /boomerang dance video/i.test(ask.question) && /Yes/.test(ask.question) && /No thanks/.test(ask.question) && ask.counting === '' && !ask.rec, json(ask));
+      await t.screenshot('ask');
+      // Answer late on purpose: the photos (1s) are already ready (last call).
+      await page.waitForFunction(() => /photo is ready/i.test(document.getElementById('dance-status').textContent), { timeout: 8000 }).catch(() => {});
+      t.check('a late Yes is still accepted after the photos are ready', !(await page.$eval('#dance-ask', (el) => el.hidden)));
+      await page.click('#btn-dance-yes');
+      const answered = Date.now();
       await page.waitForFunction(() => !document.getElementById('dance').hidden && /\d/.test(document.getElementById('dance-count').textContent), { timeout: 3000 }).catch(() => {});
       const loading = await page.evaluate(() => ({
         dance: !document.getElementById('dance').hidden,
@@ -191,6 +205,9 @@ module.exports = [
       t.check('screen says it is a dance video, not another photo',
         loading.dance && /DANCE VIDEO/.test(loading.title) && /not another photo/i.test(loading.sub) && /VIDEO/.test(loading.badge), json(loading));
       t.check('countdown uses the operator setting (5s)', /Dance video starts in/i.test(loading.label) && loading.count === '5', json(loading));
+      await sleep(2200);
+      const statusAfterYes = await page.$eval('#dance-status', (el) => el.textContent);
+      t.check('after a late Yes the last-call countdown is gone', !/photo is ready|Showing it in/i.test(statusAfterYes), statusAfterYes);
       await t.screenshot('countdown');
       await page.waitForSelector('#dance-rec:not([hidden])', { timeout: 8000 }).catch(() => {});
       await sleep(1500);
@@ -213,8 +230,8 @@ module.exports = [
       t.check('the end of the video is announced (DONE, stop dancing)', /DONE/.test(done.done || '') && /stop dancing/i.test(done.done) && done.timerHidden && done.recHidden, json(done));
       await t.screenshot('done');
       await page.waitForSelector('#screen-result.active', { timeout: 30000 });
-      const waited = Date.now() - started;
-      t.check('result waits for the dance to finish', waited >= 9500, `${waited}ms`);
+      const waited = Date.now() - answered;
+      t.check('result waits for the dance to finish', waited >= 9500, `${waited}ms (since Yes; ${Date.now() - started}ms total)`);
       t.check('server told about the dance', (t.requests.generate[0] || {}).danceGif === true, json(t.requests.generate[0]));
 
       await page.waitForSelector('#variant-picker button.variant-option.is-gif', { timeout: 20000 }).catch(() => {});
@@ -298,6 +315,60 @@ module.exports = [
       await page.waitForSelector('#screen-prompt.active');
       await sleep(1500);
       t.check('no countdown continues on the prompt screen', (await page.$eval('#dance-count', (el) => el.textContent)) === '');
+    },
+  },
+  {
+    name: 'dance-choice',
+    description: '"No thanks" shows the plain loading spinner; no answer in time just shows the photos',
+    env: { E2E_GEN_DELAYS: '2500,3000' },
+    settings: { danceGif: true },
+    async run(t) {
+      const { page } = t;
+      await t.setCredits(5);
+      await t.openKiosk();
+      await t.takePhoto();
+      await page.$eval('#prompt-input', (el) => { el.value = ''; });
+      await page.type('#prompt-input', 'make me a pilot');
+      await page.click('#btn-generate');
+      await page.waitForSelector('#dance-ask:not([hidden])', { timeout: 3000 });
+      await page.click('#btn-dance-no');
+      await sleep(300);
+      const declined = await page.evaluate(() => ({
+        loading: document.getElementById('screen-loading').classList.contains('active'),
+        dance: !document.getElementById('dance').hidden,
+        dancing: document.getElementById('screen-loading').classList.contains('is-dancing'),
+        spinner: getComputedStyle(document.querySelector('#screen-loading .spinner')).width,
+      }));
+      t.check('"No thanks" switches to the plain loading spinner', declined.loading && !declined.dance && !declined.dancing && declined.spinner === '56px', json(declined));
+      await t.screenshot('declined');
+      await page.waitForSelector('#screen-result.active', { timeout: 15000 });
+      await sleep(500);
+      const noGif = await page.$$eval('#variant-picker button.variant-option', (els) => els.map((b) => b.className));
+      t.check('no dance GIF offered after "No thanks"', !noGif.some((c) => /is-gif/.test(c)), json(noGif));
+      t.check('server still told the dance was offered', (t.requests.generate[0] || {}).danceGif === true, json(t.requests.generate[0]));
+
+      // Second round: nobody answers.
+      await page.click('#btn-regenerate');
+      await page.waitForSelector('#screen-prompt.active');
+      const started = Date.now();
+      await page.click('#btn-generate');
+      await page.waitForSelector('#dance-ask:not([hidden])', { timeout: 3000 });
+      await page.waitForFunction(() => /photo is ready/i.test(document.getElementById('dance-status').textContent), { timeout: 8000 }).catch(() => {});
+      const lastCall = await page.evaluate(() => ({
+        status: document.getElementById('dance-status').textContent,
+        asking: !document.getElementById('dance-ask').hidden,
+      }));
+      t.check('photos ready: the question stays up with a countdown', lastCall.asking && /Showing it in [1-5]/.test(lastCall.status), json(lastCall));
+      await t.screenshot('last-call');
+      await page.waitForSelector('#screen-result.active', { timeout: 15000 });
+      const waited = Date.now() - started;
+      await sleep(500);
+      const unanswered = await page.evaluate(() => ({
+        dance: !document.getElementById('dance').hidden,
+        gif: [...document.querySelectorAll('#variant-picker button.variant-option')].some((b) => b.classList.contains('is-gif')),
+        count: document.getElementById('dance-count').textContent,
+      }));
+      t.check('no answer: photos show after a short last call', waited >= 7000 && waited < 11000 && !unanswered.dance && !unanswered.gif && unanswered.count === '', json({ waited, ...unanswered }));
     },
   },
 

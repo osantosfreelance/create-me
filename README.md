@@ -125,7 +125,13 @@ touch laptop:
 - **Dance GIF while waiting (operator setting, default on).** While the AI
   generates, the loading screen switches to a clearly labelled **bonus dance
   video** ("Your photo is taken", "Bonus: DANCE VIDEO", "not another photo"),
-  so nobody thinks the kiosk went back to the photo camera. A "5-second dance
+  so nobody thinks the kiosk went back to the photo camera. It first asks
+  "Want to record a short boomerang dance video while you wait?": **No
+  thanks** switches to the plain loading spinner; **Yes** starts the dance.
+  If the photos are ready before anyone answers, the question stays up for 5
+  more seconds ("Your photo is ready! Showing it in N…"), then the photos show
+  without a GIF. After a Yes, even a late one, the photos wait until the video
+  is finished. A "5-second dance
   video starts in N" countdown (3, 5 or 10 s, operator setting) is followed by a
   5-second recording (10 fps, 480 px) with a red pulsing border, a
   "REC · DANCE VIDEO" badge, a progress bar and a large "N seconds left"
