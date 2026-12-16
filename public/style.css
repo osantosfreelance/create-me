@@ -449,6 +449,19 @@ textarea:focus { border-color: var(--accent); }
 #screen-loading.is-magic:not(.is-dancing) .spinner { width: 32px; height: 32px; border-width: 4px; margin-bottom: 6px; }
 #screen-loading.is-magic:not(.is-dancing) > p:not(.magic-status) { margin: 0; font-size: 0.9rem; color: var(--muted); }
 #magic-photo { animation: magic-morph 18s ease-in-out infinite alternate; }
+.magic-kept { display: none; }
+#screen-loading.is-magic:not(.is-dancing) .magic-kept:not([hidden]) {
+  display: block;
+  margin: 0 0 8px;
+  font-weight: 700;
+  font-size: 1.1rem;
+  text-align: center;
+}
+/* A kept dance GIF already has the frame baked in: show it as-is. */
+#screen-loading.is-kept-gif #magic-photo { animation: none; left: 0; top: 0; width: 100%; height: 100%; }
+#screen-loading.is-kept-gif .magic .magic-sweep,
+#screen-loading.is-kept-gif .magic .magic-sparkles,
+#screen-loading.is-kept-gif .magic .photo-frame { display: none; }
 .magic-sweep, .magic-sparkles {
   position: absolute;
   inset: 0;
@@ -1022,6 +1035,40 @@ html.cursor-hidden * { cursor: none !important; }
   margin: -6px 0 12px;
 }
 .result-extras[hidden] { display: none; }
+
+/* Nudge towards result options the attendee hasn't opened (renderNudge). */
+.result-more {
+  display: block;
+  margin: 0 auto 8px;
+  padding: 8px 18px;
+  border: none;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--white);
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+  animation: nudge-pulse 1.4s ease-in-out infinite;
+}
+.result-more[hidden] { display: none; }
+.variant-option.is-nudge {
+  animation: nudge-bounce 1.4s ease-in-out infinite;
+  box-shadow: 0 0 0 4px var(--accent), 0 0 18px 4px var(--accent);
+}
+.more-text { font-weight: 700; color: var(--accent); }
+.more-text[hidden] { display: none; }
+@keyframes nudge-bounce {
+  0%, 60%, 100% { transform: translateY(0) scale(1); }
+  20% { transform: translateY(-10px) scale(1.08); }
+  40% { transform: translateY(0) scale(1); }
+}
+@keyframes nudge-pulse {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.06); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .result-more, .variant-option.is-nudge { animation: none; }
+}
 
 .result-extras-hint {
   margin: 0;

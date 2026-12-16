@@ -138,6 +138,7 @@
         <div class="magic-sparkles"></div>
         <img class="photo-frame" data-session-asset="photo-frame" alt="" hidden />
       </div>
+      <p id="magic-kept" class="magic-kept" hidden>&#128131; Your dance video is kept &mdash; no need to dance again! Your new photos are being processed&hellip;</p>
       <p id="magic-status" class="magic-status" role="status"></p>
       <div class="spinner" aria-label="Generating"></div>
       <p>Generating your image&hellip; this can take up to 30 seconds.</p>
@@ -193,6 +194,7 @@
       </div>
       <div id="result-extras" class="result-extras" hidden>
         <p id="result-extras-hint" class="result-extras-hint"></p>
+        <button id="result-more" type="button" class="result-more" hidden></button>
         <div id="variant-picker" class="variant-picker" role="radiogroup" aria-label="Pick your favourite"></div>
       </div>
       <div class="controls">
@@ -235,18 +237,34 @@
         No rush — your photo is also on the big screen. Find it there and scan its QR code.
       </p>
       <p id="save-countdown" class="hint-text" hidden></p>
+      <p id="save-more" class="more-text" hidden></p>
       <div class="controls">
+        <button id="btn-save-see-more" class="btn btn-secondary" hidden>See my other photos</button>
         <button id="btn-save-modal-close" class="btn btn-primary">Done</button>
       </div>
     </div>
   </div>
 
   <!-- Shown shortly before the idle reset so a slow attendee isn't wiped mid-thought. -->
+  <div id="start-over-modal" class="modal-overlay" hidden>
+    <div class="modal-box">
+      <h2>Start over?</h2>
+      <p>Keep your dance video for your next photo, so you don&rsquo;t have to dance again?</p>
+      <div class="controls">
+        <button id="btn-start-over-keep" class="btn btn-primary">&#128131; Keep my dance video</button>
+        <button id="btn-start-over-fresh" class="btn btn-secondary">Start fresh</button>
+        <button id="btn-start-over-cancel" class="btn btn-ghost">Cancel</button>
+      </div>
+    </div>
+  </div>
+
   <div id="still-there-modal" class="modal-overlay" hidden>
     <div class="modal-box">
       <h2>Still there?</h2>
       <p>Starting over for the next person in <strong id="still-there-seconds">15</strong>s.</p>
+      <p id="still-there-more" class="more-text" hidden></p>
       <div class="controls">
+        <button id="btn-still-see-more" class="btn btn-secondary" hidden>Show me</button>
         <button id="btn-still-here" class="btn btn-primary">I'm still here</button>
       </div>
     </div>

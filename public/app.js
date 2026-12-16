@@ -113,6 +113,11 @@
   const resultExtras = document.getElementById('result-extras');
   const resultExtrasHint = document.getElementById('result-extras-hint');
   const variantPicker = document.getElementById('variant-picker');
+  const resultMore = document.getElementById('result-more');
+  const saveMore = document.getElementById('save-more');
+  const btnSaveSeeMore = document.getElementById('btn-save-see-more');
+  const stillThereMore = document.getElementById('still-there-more');
+  const btnStillSeeMore = document.getElementById('btn-still-see-more');
   const btnStartOver = document.getElementById('btn-start-over');
   const btnRegenerate = document.getElementById('btn-regenerate');
   const btnSave = document.getElementById('btn-save');
@@ -133,6 +138,8 @@
   const errorDanceKept = document.getElementById('error-dance-kept');
   const btnErrorBack = document.getElementById('btn-error-back');
   const btnErrorStartOver = document.getElementById('btn-error-start-over');
+  const startOverModal = document.getElementById('start-over-modal');
+  const magicKept = document.getElementById('magic-kept');
 
   const attractCreditError = document.getElementById('attract-credit-error');
   const adminCredits = document.getElementById('admin-credits');
@@ -200,8 +207,12 @@
   const btnAdminClose = document.getElementById('btn-admin-close');
 
   let mediaStream = null;
-  // { photo, gif }: the dance GIF filmed before a generation failed.
+  // { photo, gif }: a dance GIF to reuse instead of asking to dance again —
+  // filmed before a generation failed (photo = that capture), or kept on
+  // "Start over" for the attendee's next turn (photo = null: any capture).
   let keptDance = null;
+  const keptDanceGif = () =>
+    (keptDance && (keptDance.photo === null || keptDance.photo === capturedImageDataUrl) ? keptDance.gif : null);
   // False while the attract/login screens are up, so a camera that finishes
   // starting after the kiosk went idle is shut straight back off.
   let cameraWanted = false;
@@ -247,6 +258,10 @@
   let savedVariantUrls = {};
   let savedVariantErrors = {};
   let selectedVariantIndex = 0;
+  // Result options (variant ids) this attendee has opened; the rest get a nudge.
+  let viewedVariantIds = new Set();
+  let nudgeTimer = null;
+  let nudgeActive = false;
   let selectedPresetId = null;
   let generationInFlight = false;
   // Bumped by startOver(): a generation that resolves after the attendee has
@@ -455,6 +470,7 @@
     updateProgress(name);
     if (name !== 'result') releaseWallSpotlight();
     if (name !== 'loading') stopMagic();
+    if (name !== 'result') stopNudge();
     fitStage();
   }
 
@@ -463,7 +479,7 @@
   // Continue below the fold. Measure the real overflow and shrink the photo
   // by exactly that much so everything fits without scrolling.
   const FIT_MIN_STAGE_PX = 160;
-  const fitWraps = [screens.prompt, screens.loading]
+  const fitWraps = [screens.prompt, screens.loading, screens.result]
     .map((screen) => ({ screen, wrap: typeof screen.querySelector === 'function' ? screen.querySelector('.preview-wrap') : null }))
     .filter((entry) => entry.wrap && typeof entry.wrap.getBoundingClientRect === 'function');
   function fitStage() {
@@ -488,7 +504,8 @@
   // rotating status lines — something to watch instead of a bare spinner.
   const MAGIC_STEP_MS = 3500;
   let magicTimer = null;
-  function startMagic(preset) {
+  // With a kept dance GIF the loading screen plays that instead of the photo.
+  function startMagic(preset, keptGif = null) {
     stopMagic();
     const steps = [
       'Reading your features…',
@@ -499,9 +516,11 @@
       'Adding the finishing touches…',
     ];
     let i = 0;
-    magicPhoto.src = capturedImageDataUrl || '';
+    magicPhoto.src = keptGif || capturedImageDataUrl || '';
+    magicKept.hidden = !keptGif;
     magicStatus.textContent = steps[0];
     screens.loading.classList.add('is-magic');
+    screens.loading.classList.toggle('is-kept-gif', Boolean(keptGif));
     magicTimer = setInterval(() => {
       i = Math.min(i + 1, steps.length - 1);
       magicStatus.textContent = steps[i];
@@ -510,7 +529,7 @@
   function stopMagic() {
     clearInterval(magicTimer);
     magicTimer = null;
-    screens.loading.classList.remove('is-magic');
+    screens.loading.classList.remove('is-magic', 'is-kept-gif');
   }
 
   // The error screen is reached from either generation or save, so it keeps the
@@ -945,6 +964,9 @@
   }
 
   function enterAttract() {
+    // Back to the slideshow means the next person: never reuse a dance video.
+    keptDance = null;
+    startOverModal.hidden = true;
     cameraWanted = false;
     cancelCountdown();
     if (!adminPreviewWanted) stopCamera();
@@ -1029,6 +1051,10 @@
     if (!isAttendeeScreen() || generationInFlight || !saveModal.hidden) return;
     let remaining = Math.round(IDLE_WARNING_MS / 1000);
     stillThereSeconds.textContent = String(remaining);
+    const more = describeUnseen();
+    stillThereMore.textContent = more ? `\u{1F440} Wait! You also have ${more} to see.` : '';
+    stillThereMore.hidden = !more;
+    btnStillSeeMore.hidden = !more;
     stillThereModal.hidden = false;
     idleWarningInterval = setInterval(() => {
       remaining -= 1;
@@ -1744,8 +1770,8 @@
     promptError.hidden = true;
     // A dance filmed for this same photo before a failed generation is kept
     // and offered with the new results instead of asking to dance again.
-    const keptGif = keptDance && keptDance.photo === capturedImageDataUrl ? keptDance.gif : null;
-    startMagic(preset);
+    const keptGif = keptDanceGif();
+    startMagic(preset, keptGif);
     showScreen('loading');
     const danceRun = keptGif ? null : startDance();
 
@@ -1910,6 +1936,8 @@
     resultVariantIdentity = images.map((_, i) => identity[i] || 'off');
     pendingVariantCount = pending;
     gifPending = Boolean(gif);
+    stopNudge();
+    viewedVariantIds = new Set();
     savedVariantUrls = {};
     savedVariantErrors = {};
     setSaveBusy(false);
@@ -1937,6 +1965,68 @@
 
   // Re-renders everything around the photo that depends on how many variants
   // there are and their identity verdicts; never touches the selected photo.
+  // ---------------------------------------------------------------------------
+  // Nudge: attendees tend to look at the first photo only. A while after other
+  // options (second photo, dance GIF) are ready and still unopened, the
+  // unseen thumbnails bounce and a "tap to see" banner appears; the
+  // "Still there?" warning and the save dialog mention them too.
+  // ---------------------------------------------------------------------------
+  const NUDGE_AFTER_MS = 10 * 1000;
+
+  function unseenVariants() {
+    return resultVariants.map((_, i) => i).filter((i) => !viewedVariantIds.has(resultVariantIds[i]));
+  }
+
+  // "1 more photo and your dance GIF", or '' when everything has been seen.
+  function describeUnseen() {
+    if (!screens.result.classList.contains('active')) return '';
+    const unseen = unseenVariants();
+    const gif = unseen.some(isGifVariant);
+    const photos = unseen.length - (gif ? 1 : 0);
+    const parts = [];
+    if (photos) parts.push(`${photos} more photo${photos === 1 ? '' : 's'}`);
+    if (gif) parts.push('your dance GIF');
+    return parts.join(' and ');
+  }
+
+  function scheduleNudge() {
+    if (nudgeTimer || nudgeActive || !describeUnseen()) return;
+    nudgeTimer = setTimeout(() => {
+      nudgeTimer = null;
+      if (!describeUnseen()) return;
+      nudgeActive = true;
+      renderNudge();
+    }, NUDGE_AFTER_MS);
+  }
+
+  function renderNudge() {
+    const unseen = describeUnseen();
+    if (!unseen) nudgeActive = false;
+    const changed = resultMore.hidden === nudgeActive;
+    resultMore.hidden = !nudgeActive;
+    // The banner takes the hint's place so the Save button stays on screen.
+    resultExtrasHint.hidden = nudgeActive;
+    if (changed) fitStage();
+    if (nudgeActive) resultMore.textContent = `\u{1F440} You also have ${unseen} \u2014 tap to see!`;
+    const unseenIds = new Set(unseenVariants().map((i) => resultVariantIds[i]));
+    variantPicker.querySelectorAll('button.variant-option').forEach((option, j) => {
+      option.classList.toggle('is-nudge', nudgeActive && unseenIds.has(resultVariantIds[j]));
+    });
+  }
+
+  function stopNudge() {
+    clearTimeout(nudgeTimer);
+    nudgeTimer = null;
+    nudgeActive = false;
+    resultMore.hidden = true;
+    resultExtrasHint.hidden = false;
+  }
+
+  function showFirstUnseen() {
+    const [next] = unseenVariants();
+    if (next !== undefined && screens.result.classList.contains('active')) selectVariant(next, { animate: false });
+  }
+
   function refreshResultChrome() {
     renderVariantPicker();
     const hasVariants = resultVariants.length + pendingVariantCount + (gifPending ? 1 : 0) > 1;
@@ -1948,6 +2038,8 @@
     screens.result.classList.toggle('has-extras', !resultExtras.hidden);
     screens.result.classList.toggle('has-variants', hasVariants);
     updateIdentityNotice();
+    renderNudge();
+    scheduleNudge();
   }
 
   function updateIdentityNotice() {
@@ -2024,6 +2116,7 @@
 
   function selectVariant(i, { animate }) {
     selectedVariantIndex = i;
+    viewedVariantIds.add(resultVariantIds[i]);
     resultImageDataUrl = resultVariants[i];
     composedResultImage = null;
     resultPhoto.src = resultImageDataUrl;
@@ -2039,6 +2132,7 @@
     });
     setupCompare(animate);
     if (!isGifVariant(i)) prewarmComposedResultImage();
+    renderNudge();
   }
 
   // --compare is how much of the original (from the left edge) is showing.
@@ -2301,6 +2395,7 @@
     saveLink.textContent = '';
     saveQr.innerHTML = '';
     hideStillThere();
+    startOverModal.hidden = true;
     closeOperatorDialogs();
     saveError.textContent = '';
     saveError.hidden = true;
@@ -2328,6 +2423,31 @@
       attractCreditError.textContent = err.message || 'Could not check remaining generations.';
       attractCreditError.hidden = false;
     }
+  }
+
+  // "Start over" buttons: with a dance GIF on screen (result) or kept after a
+  // failure (error screen), ask whether to keep it for the next photo.
+  function requestStartOver() {
+    const onResult = screens.result.classList.contains('active');
+    const gifIndex = resultVariantIds.indexOf(GIF_ID);
+    const gif = onResult ? (gifIndex >= 0 ? resultVariants[gifIndex] : null)
+      : screens.error.classList.contains('active') ? keptDanceGif() : null;
+    if (!gif) {
+      keptDance = null;
+      startNextPhoto();
+      return;
+    }
+    startOverModal.hidden = false;
+    pendingStartOverGif = gif;
+  }
+  let pendingStartOverGif = null;
+
+  function finishStartOver(keep) {
+    if (startOverModal.hidden) return;
+    startOverModal.hidden = true;
+    keptDance = keep && pendingStartOverGif ? { photo: null, gif: pendingStartOverGif } : null;
+    pendingStartOverGif = null;
+    startNextPhoto();
   }
 
   // Used by both "Back to Edit" (generation failure) and "Change style"
@@ -2425,6 +2545,10 @@
       saveQr.textContent = 'QR code unavailable. Use the link below.';
     }
     saveLink.textContent = url;
+    const more = describeUnseen();
+    saveMore.textContent = more ? `\u{1F440} Don't miss ${more} \u2014 have a look before you go!` : '';
+    saveMore.hidden = !more;
+    btnSaveSeeMore.hidden = !more;
     saveModal.hidden = false;
     startSaveModalCountdown();
   }
@@ -2832,7 +2956,13 @@
   btnTakePhoto.addEventListener('click', startCountdown);
   btnRetake.addEventListener('click', () => showScreen('camera'));
   btnGenerate.addEventListener('click', generate);
-  btnStartOver.addEventListener('click', startNextPhoto);
+  btnStartOver.addEventListener('click', requestStartOver);
+  document.getElementById('btn-start-over-keep').addEventListener('click', () => finishStartOver(true));
+  document.getElementById('btn-start-over-fresh').addEventListener('click', () => finishStartOver(false));
+  document.getElementById('btn-start-over-cancel').addEventListener('click', () => {
+    startOverModal.hidden = true;
+    pendingStartOverGif = null;
+  });
   btnDanceYes.addEventListener('click', () => {
     unlockAudio();
     answerDance(true);
@@ -2841,8 +2971,17 @@
   btnRegenerate.addEventListener('click', backToPromptScreen);
   btnSave.addEventListener('click', saveResult);
   btnErrorBack.addEventListener('click', backToPromptScreen);
-  btnErrorStartOver.addEventListener('click', startNextPhoto);
+  btnErrorStartOver.addEventListener('click', requestStartOver);
   btnSaveModalClose.addEventListener('click', hideSaveModal);
+  btnSaveSeeMore.addEventListener('click', () => {
+    hideSaveModal();
+    showFirstUnseen();
+  });
+  resultMore.addEventListener('click', showFirstUnseen);
+  // pointerdown, not click: the document-level idle listener closes this warning
+  // on pointerdown, so a click would never reach the (now hidden) button. The
+  // button's own listener runs before the document's bubbling one.
+  btnStillSeeMore.addEventListener('pointerdown', showFirstUnseen);
   document.getElementById('btn-still-here').addEventListener('click', resetIdleTimer);
 
   window.addEventListener('beforeunload', stopCamera);

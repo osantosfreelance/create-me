@@ -140,7 +140,13 @@ touch laptop:
   without a GIF. After a Yes, even a late one, the photos wait until the video
   is finished. If the generation fails, the dance still finishes and its GIF
   is kept: the error screen says so, and the retry with the same photo (Back
-  to Edit) offers it with the new photos without asking to dance again. A "5-second dance
+  to Edit) offers it with the new photos without asking to dance again.
+  **Start over** with a dance GIF on screen asks "Keep your dance video for
+  your next photo?" (**Keep my dance video** / **Start fresh** / Cancel). If
+  kept, the next turn does not ask to dance: the loading screen plays the kept
+  dance video with "Your dance video is kept — your new photos are being
+  processed…", and the GIF is offered (and saveable) with the new photos. An
+  idle reset to the slideshow always forgets it. A "5-second dance
   video starts in N" countdown (3, 5 or 10 s, operator setting) is followed by a
   5-second recording (10 fps, 480 px) with a red pulsing border, a
   "REC · DANCE VIDEO" badge, a progress bar and a large "N seconds left"
@@ -500,6 +506,11 @@ instance destroys its saved photos.
    returns to the prompt to tweak and regenerate, "Start over" clears everything
    and goes straight to the camera for the next person (the attract slideshow
    only comes back after inactivity) and "Save" persists the chosen variant and shows a QR code.
+   Attendees often only look at the first photo: the save dialog and the
+   "Still there?" warning mention any unopened photo / dance GIF ("See my
+   other photos"), and after 10 seconds without opening them a pulsing "You
+   also have 1 more photo and your dance GIF" banner appears and the unseen
+   thumbnails bounce until tapped.
 5. After 75 seconds of inactivity a "Still there?" countdown appears; at 90
    seconds the kiosk clears everything and returns to the attract screen.
 
@@ -751,7 +762,8 @@ check, photo quality), settings shared live between two kiosks, the dance GIF
 and warnings, saving (the Save button's spinner, and a photo that arrives
 after another was saved), the portal and wall mode (including holding a just-saved photo until
 the kiosk starts over), the prompt screen fitting iPad Safari without
-scrolling, the loading "transforming" effect, "Change style" / "Start over" and the error
+scrolling, the loading "transforming" effect, the "other photos" nudge,
+keeping the dance video on Start over, "Change style" / "Start over" and the error
 screen. Scenarios live in `e2e/scenarios.js`; add one there for every new
 feature. Options: `-- --only <name>` to run matching scenarios, `-- --headed`
 to watch. Set `E2E_BROWSER` to a Chrome/Edge executable if none is found;

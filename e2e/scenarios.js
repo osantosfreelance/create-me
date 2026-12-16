@@ -358,6 +358,146 @@ module.exports = [
     },
   },
   {
+    name: 'start-over-keep-dance',
+    description: '"Start over" with a dance GIF asks to keep it; kept = next turn skips the dance and shows it while loading; fresh = asks again',
+    env: { E2E_GEN_DELAYS: '2500,2500' },
+    settings: { danceGif: true, danceCountdown: 3 },
+    async run(t) {
+      const { page } = t;
+      const shoot = async () => {
+        await page.waitForSelector('#screen-camera.active', { timeout: 5000 });
+        await page.waitForFunction(() => document.getElementById('video').readyState >= 2, { timeout: 15000 });
+        await page.click('#btn-take-photo');
+        await page.waitForSelector('#screen-prompt.active', { timeout: 15000 });
+        await page.$eval('#prompt-input', (el) => { el.value = ''; });
+        await page.type('#prompt-input', 'make me a rock star');
+        await page.click('#btn-generate');
+        await page.waitForSelector('#screen-loading.active');
+      };
+      const gifOffered = async () => {
+        await page.waitForSelector('#screen-result.active', { timeout: 30000 });
+        return Boolean(await page.waitForSelector('#variant-picker button.variant-option.is-gif', { timeout: 15000 }).catch(() => null));
+      };
+      await t.setCredits(9);
+      await t.openKiosk();
+      await t.takePhoto();
+      await page.$eval('#prompt-input', (el) => { el.value = ''; });
+      await page.type('#prompt-input', 'make me a rock star');
+      await page.click('#btn-generate');
+      await page.waitForSelector('#dance-ask:not([hidden])', { timeout: 3000 });
+      await page.click('#btn-dance-yes');
+      t.check('first turn: dance GIF in the results', await gifOffered());
+
+      await page.click('#btn-start-over');
+      await page.waitForSelector('#start-over-modal:not([hidden])', { timeout: 2000 });
+      await t.screenshot('ask');
+      await page.click('#btn-start-over-cancel');
+      const cancelled = await page.evaluate(() => document.getElementById('start-over-modal').hidden && document.getElementById('screen-result').classList.contains('active'));
+      t.check('Cancel stays on the results', cancelled);
+
+      await page.click('#btn-start-over');
+      await page.waitForSelector('#start-over-modal:not([hidden])', { timeout: 2000 });
+      await page.click('#btn-start-over-keep');
+      await shoot();
+      await sleep(700);
+      const loading = await page.evaluate(() => ({
+        dance: !document.getElementById('dance').hidden,
+        kept: document.getElementById('magic-kept').hidden ? '' : document.getElementById('magic-kept').textContent,
+        gif: document.getElementById('screen-loading').classList.contains('is-kept-gif'),
+        src: document.getElementById('magic-photo').src.slice(0, 14),
+      }));
+      t.check('kept: no dance question, the kept dance video plays with a notice', !loading.dance && /dance video is kept/i.test(loading.kept) && loading.gif && loading.src === 'data:image/gif', json(loading));
+      await t.screenshot('kept-loading');
+      t.check('kept: the dance GIF is offered again', await gifOffered());
+      await page.click('#variant-picker button.variant-option.is-gif');
+      const error = await t.save();
+      t.check('kept: the dance GIF can be saved', !error, error);
+      await page.click('#btn-save-modal-close');
+      await page.waitForSelector('#save-modal', { hidden: true, timeout: 3000 }).catch(() => {});
+
+      await page.click('#btn-start-over');
+      await page.waitForSelector('#start-over-modal:not([hidden])', { timeout: 2000 });
+      await page.click('#btn-start-over-fresh');
+      await shoot();
+      const asked = await page.waitForSelector('#dance-ask:not([hidden])', { timeout: 3000 }).then(() => true, () => false);
+      t.check('fresh: asks to dance again', asked);
+    },
+  },
+  {
+    name: 'result-nudge',
+    description: 'unopened second photo / dance GIF: the save dialog mentions them, and after a while the result screen nudges',
+    env: { E2E_GEN_DELAYS: '500,1500', E2E_SCORES: '9,9' },
+    async run(t) {
+      const { page } = t;
+      const ready = () => page.waitForSelector('#variant-picker button.variant-option:nth-child(2):not(.is-pending)', { timeout: 10000 });
+      const state = () => page.evaluate(() => ({
+        banner: document.getElementById('result-more').hidden ? '' : document.getElementById('result-more').textContent,
+        nudged: [...document.querySelectorAll('#variant-picker button.variant-option')].map((b) => b.classList.contains('is-nudge')),
+        selected: [...document.querySelectorAll('#variant-picker button.variant-option')].findIndex((b) => b.classList.contains('is-selected')),
+      }));
+      await t.setCredits(3);
+      await t.openKiosk();
+      await t.takePhoto();
+      await t.generate('make me a cowboy');
+      await ready();
+      t.check('no nudge straight away', !(await state()).banner, json(await state()));
+      const error = await t.save();
+      t.check('first photo saved', !error, error);
+      const more = await page.evaluate(() => ({
+        text: document.getElementById('save-more').hidden ? '' : document.getElementById('save-more').textContent,
+        button: !document.getElementById('btn-save-see-more').hidden,
+      }));
+      t.check('save dialog mentions the unopened photo', /1 more photo/.test(more.text) && more.button, json(more));
+      await page.click('#btn-save-see-more');
+      await page.waitForSelector('#save-modal', { hidden: true });
+      t.check('"See my other photos" opens the second photo', (await state()).selected === 1, json(await state()));
+
+      await page.click('#btn-regenerate');
+      await page.waitForSelector('#screen-prompt.active');
+      await t.generate('make me a pirate');
+      await ready();
+      await sleep(10500);
+      const nudge = await state();
+      t.check('after a while the unseen photo is nudged', /You also have 1 more photo/.test(nudge.banner) && nudge.nudged[1] && !nudge.nudged[0], json(nudge));
+      await t.screenshot('nudge');
+      await page.setViewport({ width: 820, height: 1050 });
+      await sleep(400);
+      const fit = await page.evaluate(() => ({ vh: innerHeight, save: Math.round(document.getElementById('btn-save').getBoundingClientRect().bottom), hint: document.getElementById('result-extras-hint').hidden }));
+      t.check('with the banner, Save still fits on an iPad Safari screen', fit.save <= fit.vh && fit.hint, json(fit));
+      await page.setViewport({ width: 820, height: 1180 });
+      await sleep(300);
+      await page.click('#result-more');
+      const after = await state();
+      t.check('tapping the banner shows it and the nudge stops', after.selected === 1 && !after.banner && !after.nudged.some(Boolean), json(after));
+    },
+  },
+  {
+    name: 'still-there-see-more',
+    description: '"Show me" on the Still there? warning opens the unopened photo',
+    env: { E2E_GEN_DELAYS: '300,600', E2E_SCORES: '9,9' },
+    async run(t) {
+      const { page } = t;
+      await t.setCredits(2);
+      await t.openKiosk();
+      await t.takePhoto();
+      await t.generate('make me a cowboy');
+      await page.waitForSelector('#variant-picker button.variant-option:nth-child(2):not(.is-pending)', { timeout: 10000 });
+      // Same as the 75 s idle warning, without waiting for it.
+      await page.evaluate(() => {
+        document.getElementById('still-there-more').hidden = false;
+        document.getElementById('btn-still-see-more').hidden = false;
+        document.getElementById('still-there-modal').hidden = false;
+      });
+      await page.click('#btn-still-see-more');
+      await sleep(300);
+      const st = await page.evaluate(() => ({
+        modal: !document.getElementById('still-there-modal').hidden,
+        selected: [...document.querySelectorAll('#variant-picker button.variant-option')].findIndex((b) => b.classList.contains('is-selected')),
+      }));
+      t.check('"Show me" closes the warning and opens the second photo', !st.modal && st.selected === 1, json(st));
+    },
+  },
+  {
     name: 'dance-choice',
     description: '"No thanks" shows the transforming-photo loading screen; no answer in time just shows the photos',
     env: { E2E_GEN_DELAYS: '2500,3000' },
