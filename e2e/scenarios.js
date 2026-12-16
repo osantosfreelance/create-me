@@ -199,9 +199,19 @@ module.exports = [
         ring: document.getElementById('dance-stage').classList.contains('is-recording'),
         countdownHidden: document.getElementById('dance-countdown').hidden,
         progress: !document.getElementById('dance-progress').hidden && parseFloat(document.getElementById('dance-progress-bar').style.width) > 0,
+        timer: !document.getElementById('dance-timer').hidden ? document.getElementById('dance-timer').textContent.replace(/\s+/g, ' ').trim() : null,
       }));
       t.check('recording is unmistakable (REC DANCE VIDEO, red ring, progress)', /DANCE VIDEO/.test(rec.rec) && rec.ring && rec.countdownHidden && rec.progress, json(rec));
+      t.check('recording shows the seconds left', /^[1-4] seconds ?left$/.test(rec.timer || ''), json(rec));
       await t.screenshot('recording');
+      await page.waitForSelector('#dance-done:not([hidden])', { timeout: 8000 }).catch(() => {});
+      const done = await page.evaluate(() => ({
+        done: !document.getElementById('dance-done').hidden ? document.getElementById('dance-done').textContent.replace(/\s+/g, ' ').trim() : null,
+        timerHidden: document.getElementById('dance-timer').hidden,
+        recHidden: document.getElementById('dance-rec').hidden,
+      }));
+      t.check('the end of the video is announced (DONE, stop dancing)', /DONE/.test(done.done || '') && /stop dancing/i.test(done.done) && done.timerHidden && done.recHidden, json(done));
+      await t.screenshot('done');
       await page.waitForSelector('#screen-result.active', { timeout: 30000 });
       const waited = Date.now() - started;
       t.check('result waits for the dance to finish', waited >= 9500, `${waited}ms`);

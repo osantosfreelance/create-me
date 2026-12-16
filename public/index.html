@@ -137,16 +137,24 @@
       <div id="dance" class="dance" hidden>
         <p class="dance-kicker">&#9989; Your photo is taken &mdash; the AI is working on it</p>
         <h2 class="dance-title">&#127916; Bonus: DANCE VIDEO! &#128378;&#128131;</h2>
-        <p class="dance-sub">This is <strong>not another photo</strong>. We film you dancing for a few seconds and turn it into a <strong>boomerang GIF</strong>.</p>
+        <p class="dance-sub">This is <strong>not another photo</strong>. We film you dancing for <strong>5 seconds</strong> and turn it into a <strong>boomerang GIF</strong>.</p>
         <div id="dance-stage" class="dance-stage">
           <video id="dance-video" autoplay playsinline muted></video>
           <img class="photo-frame" data-session-asset="photo-frame" alt="" hidden />
           <div class="dance-badge">&#127916; VIDEO</div>
           <div id="dance-countdown" class="dance-count" aria-live="assertive" hidden>
-            <span class="dance-count-label">Dance video starts in</span>
+            <span class="dance-count-label">5-second dance video starts in</span>
             <span id="dance-count" class="dance-count-number"></span>
           </div>
           <div id="dance-rec" class="dance-rec" hidden><span class="dance-rec-dot"></span>REC &middot; DANCE VIDEO</div>
+          <div id="dance-timer" class="dance-timer" aria-live="polite" hidden>
+            <span id="dance-timer-number" class="dance-timer-number"></span>
+            <span class="dance-timer-label">seconds<br />left</span>
+          </div>
+          <div id="dance-done" class="dance-count dance-done" aria-live="assertive" hidden>
+            <span class="dance-done-title">&#9989; DONE!</span>
+            <span class="dance-count-label">You can stop dancing</span>
+          </div>
           <div id="dance-progress" class="dance-progress" hidden><span id="dance-progress-bar"></span></div>
         </div>
         <p id="dance-status" class="dance-status" role="status">Get ready to dance!</p>

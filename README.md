@@ -125,10 +125,12 @@ touch laptop:
 - **Dance GIF while waiting (operator setting, default on).** While the AI
   generates, the loading screen switches to a clearly labelled **bonus dance
   video** ("Your photo is taken", "Bonus: DANCE VIDEO", "not another photo"),
-  so nobody thinks the kiosk went back to the photo camera. A "Dance video
-  starts in N" countdown (3, 5 or 10 s, operator setting) is followed by a
+  so nobody thinks the kiosk went back to the photo camera. A "5-second dance
+  video starts in N" countdown (3, 5 or 10 s, operator setting) is followed by a
   5-second recording (10 fps, 480 px) with a red pulsing border, a
-  "REC · DANCE VIDEO" badge and a progress bar. The clip is encoded on the
+  "REC · DANCE VIDEO" badge, a progress bar and a large "N seconds left"
+  timer. When it ends, a full-frame "DONE! You can stop dancing" (with a
+  double beep) shows for about a second. The clip is encoded on the
   iPad into an Instagram-style boomerang GIF: played 2.5x faster, ~2 s forward
   then ~2 s backward, looping. It is offered as a third option next to the AI
   photos, saves like a photo (one GIF per generation, checked server-side to

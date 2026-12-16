@@ -172,6 +172,9 @@
   const adminPhotoCountdown = document.getElementById('admin-photo-countdown');
   const adminPhotoCountdownMessage = document.getElementById('admin-photo-countdown-message');
   const danceRec = document.getElementById('dance-rec');
+  const danceTimer = document.getElementById('dance-timer');
+  const danceTimerNumber = document.getElementById('dance-timer-number');
+  const danceDone = document.getElementById('dance-done');
   const danceStatus = document.getElementById('dance-status');
   const resultIdentityWarning = document.getElementById('result-identity-warning');
   const resultIdentityChecking = document.getElementById('result-identity-checking');
@@ -1298,6 +1301,8 @@
   const DANCE_DELAY_CS = 4;
   // Comfortably under the server's 10MB image limit.
   const DANCE_MAX_BYTES = 9 * 1024 * 1024;
+  // How long "DONE! You can stop dancing" stays before the camera is released.
+  const DANCE_DONE_MS = 1200;
   let dance = null;
 
   function danceIsFilming() {
@@ -1311,8 +1316,10 @@
     danceRec.hidden = true;
     danceProgress.hidden = true;
     danceCountdownBox.hidden = true;
+    danceTimer.hidden = true;
+    danceDone.hidden = true;
     danceCount.textContent = '';
-    danceStage.classList.remove('is-recording', 'is-countdown');
+    danceStage.classList.remove('is-recording', 'is-countdown', 'is-last-second');
     screens.loading.classList.remove('is-dancing');
     if (!state) return;
     state.cancelled = true;
@@ -1368,7 +1375,9 @@
       danceStage.classList.add('is-recording');
       danceRec.hidden = false;
       danceProgress.hidden = false;
-      danceStatus.textContent = 'Recording your dance video — DANCE! 💃🕺';
+      danceTimerNumber.textContent = String(DANCE_SECONDS);
+      danceTimer.hidden = false;
+      danceStatus.textContent = `DANCE! Recording for ${DANCE_SECONDS} seconds 💃🕺`;
       playBeep(1568, 160);
 
       const canvas = document.createElement('canvas');
@@ -1387,14 +1396,25 @@
         }
         const left = Math.ceil((total - i - 1) / DANCE_FPS);
         danceProgressBar.style.width = `${Math.round(((i + 1) / total) * 100)}%`;
-        danceStatus.textContent = left > 0 ? `Recording your dance video — keep dancing! ${left}s` : 'Nice moves!';
+        if (left > 0 && danceTimerNumber.textContent !== String(left)) {
+          danceTimerNumber.textContent = String(left);
+          danceStage.classList.toggle('is-last-second', left === 1);
+        }
+        danceStatus.textContent = left > 0 ? `Keep dancing! ${left} second${left === 1 ? '' : 's'} left` : 'Done!';
       }
 
       state.phase = 'encoding';
       danceRec.hidden = true;
       danceProgress.hidden = true;
-      danceStage.classList.remove('is-recording');
-      danceStatus.textContent = 'Nice moves! Making your boomerang GIF…';
+      danceTimer.hidden = true;
+      danceStage.classList.remove('is-recording', 'is-last-second');
+      danceDone.hidden = false;
+      danceStatus.textContent = 'Done! Nice moves — making your boomerang GIF…';
+      playBeep(1175, 120);
+      await wait(180);
+      playBeep(1568, 220);
+      await wait(DANCE_DONE_MS);
+      if (state.cancelled) return null;
       state.resolveFilmed();
       flushDeferredCameraRestart();
       if (frames.length < 2) return null;
