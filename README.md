@@ -12,11 +12,11 @@ their photo — which they can save on the spot.
   generation requires internet access. It can also be hosted on
   [Google Cloud Run](#deploying-to-google-cloud-run) or an
   [AWS Lightsail](#deploying-to-aws-lightsail) instance.
-- **Privacy:** no prompts and no image bytes are ever logged, and photos pass
-  through memory for the duration of a request / browser tab only, cleared on
-  "Start over" or after 90 seconds of inactivity. The one exception is the
-  opt-in **Save** button (see below): a saved photo *is* written to durable
-  storage so an operator can retrieve it later via a QR code. The kiosk also
+- **Privacy:** prompts and image bytes are not logged. Images are sent to the
+  configured AI provider, and generation results are temporarily held in server
+  memory so the kiosk can retrieve them. The opt-in **Save** button (see below)
+  writes a photo to durable storage so an operator can retrieve it later via a
+  QR code. The kiosk also
   remembers the **session code** in the browser's `localStorage` so attendees
   never see the login screen (see [Kiosk mode](#kiosk-mode)).
 

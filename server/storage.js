@@ -51,6 +51,7 @@ const MIME_EXTENSIONS = new Map([
 // save, so listing and lookups never have to re-walk the (network-backed)
 // filesystem on a request.
 const index = new Map();
+const RECORD_IDENTITY = Symbol('recordIdentity');
 
 let initialized = false;
 
@@ -113,6 +114,7 @@ async function readSidecar(dir, fileName) {
     createdAt: record.createdAt,
     hidden: record.hidden === true,
     imagePath,
+    [RECORD_IDENTITY]: Symbol(),
   };
 }
 
@@ -235,7 +237,7 @@ async function savePhoto({ imageBase64, mimeType, sessionCode }) {
     throw err;
   }
 
-  index.set(id, { id, mimeType: normalizedMimeType, sessionCode, createdAt, hidden: false, imagePath });
+  index.set(id, { id, mimeType: normalizedMimeType, sessionCode, createdAt, hidden: false, imagePath, [RECORD_IDENTITY]: Symbol() });
 
   return { id, createdAt };
 }
@@ -272,25 +274,41 @@ async function deletePhoto(sessionCode, id) {
   return true;
 }
 
-/**
- * Finds a stored photo by id.
- * @param {string} id
- * @returns {Promise<{buffer: Buffer, mimeType: string} | null>}
- */
-async function findPhoto(id) {
-  if (!UUID_PATTERN.test(id)) return null;
+function invalidatePhoto(id, record, err) {
+  console.warn(`storage: indexed photo ${id} could not be read: ${err.message}`);
+  if (index.get(id)?.[RECORD_IDENTITY] === record[RECORD_IDENTITY]) index.delete(id);
+}
+
+async function openPhoto(id) {
+  if (typeof id !== 'string' || !UUID_PATTERN.test(id)) return null;
   if (!initialized) await init();
 
   const record = index.get(id);
   if (!record) return null;
 
+  let handle;
   try {
-    const buffer = await fs.readFile(record.imagePath);
-    return { buffer, mimeType: record.mimeType };
+    handle = await fs.open(record.imagePath, 'r');
+    const stat = await handle.stat();
+    if (!stat.isFile()) throw new Error('not a regular file');
+    return { handle, stat, mimeType: record.mimeType, invalidate: (err) => invalidatePhoto(id, record, err) };
   } catch (err) {
-    // The file vanished underneath us (e.g. an operator cleared the bucket mid-run).
-    console.warn(`storage: indexed photo ${id} could not be read: ${err.message}`);
-    index.delete(id);
+    if (handle) await handle.close().catch((closeErr) => console.warn(`storage: could not close photo ${id}: ${closeErr.message}`));
+    invalidatePhoto(id, record, err);
+    return null;
+  }
+}
+
+async function findPhoto(id) {
+  const photo = await openPhoto(id);
+  if (!photo) return null;
+  try {
+    const buffer = await photo.handle.readFile();
+    await photo.handle.close();
+    return { buffer, mimeType: photo.mimeType };
+  } catch (err) {
+    await photo.handle.close().catch((closeErr) => console.warn(`storage: could not close photo ${id}: ${closeErr.message}`));
+    photo.invalidate(err);
     return null;
   }
 }
@@ -318,6 +336,7 @@ module.exports = {
   init,
   savePhoto,
   findPhoto,
+  openPhoto,
   listPhotosForSession,
   setHidden,
   deletePhoto,

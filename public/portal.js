@@ -89,6 +89,7 @@
   const RECONNECT_BASE_DELAY_MS = 1000;
   const RECONNECT_MAX_DELAY_MS = 30000;
   const POLL_INTERVAL_MS = 5000;
+  const POLL_TIMEOUT_MS = 15000;
   // Two consecutive failures is enough to distinguish "the network blocks
   // WebSockets" from "the server is briefly restarting".
   const WS_FAILURES_BEFORE_POLLING = 2;
@@ -102,6 +103,10 @@
   let reconnectTimer = null;
   let wsFailures = 0;
   let pollTimer = null;
+  let pollController = null;
+  let pollPending = false;
+  let pollForegroundPending = false;
+  let pollGeneration = 0;
   // id -> { photo, el }. Ids already rendered, so a live push that races a
   // full reload can't produce a duplicate thumbnail.
   const photosById = new Map();
@@ -511,17 +516,33 @@
     }
   }
 
-  async function loadGallery({ rebuild = true, poll = false } = {}) {
-    if (!poll) {
+  async function loadGallery({ rebuild = true, poll = false, foreground = false, controller, isCurrent = () => true } = {}) {
+    if (!poll || foreground) {
       galleryError.hidden = true;
       galleryEmpty.hidden = true;
     }
 
+    let timeout;
+    let onAbort;
     try {
-      const res = await fetch('/api/photos', {
-        headers: { 'X-Session-Code': currentSessionCode || '' },
+      const request = async () => {
+        const res = await fetch('/api/photos', {
+          headers: { 'X-Session-Code': currentSessionCode || '' },
+          signal: controller && controller.signal,
+        });
+        const data = await res.json().catch(() => ({}));
+        return { res, data };
+      };
+      const cancellation = controller && new Promise((_, reject) => {
+        onAbort = () => reject(new Error('Photo refresh cancelled.'));
+        controller.signal.addEventListener('abort', onAbort, { once: true });
+        timeout = setTimeout(() => {
+          reject(new Error('Photo refresh timed out.'));
+          controller.abort();
+        }, POLL_TIMEOUT_MS);
       });
-      const data = await res.json().catch(() => ({}));
+      const { res, data } = await (cancellation ? Promise.race([request(), cancellation]) : request());
+      if (!isCurrent()) return;
       if (!res.ok) throw new Error(data.error || 'Could not load saved photos.');
 
       galleryError.hidden = true;
@@ -529,7 +550,8 @@
       if ('spotlight' in data) applySpotlight(data.spotlight);
       if (poll) setConnectionState('polling', 'Live (polling)');
     } catch (err) {
-      if (poll) {
+      if (!isCurrent()) return;
+      if (poll && !foreground) {
         // A failed background poll is transient; flag it in the status
         // indicator rather than throwing an error over the whole gallery.
         setConnectionState('offline', 'Reconnecting…');
@@ -537,20 +559,60 @@
       }
       galleryError.textContent = err.message || 'Could not load saved photos.';
       galleryError.hidden = false;
+    } finally {
+      if (timeout) clearTimeout(timeout);
+      if (onAbort) controller.signal.removeEventListener('abort', onAbort);
     }
+  }
+
+  function requestPoll({ foreground = false } = {}) {
+    if (!pollTimer) return;
+    if (foreground) {
+      galleryError.hidden = true;
+      galleryEmpty.hidden = true;
+    }
+    if (pollController) {
+      pollPending = true;
+      pollForegroundPending ||= foreground;
+      return;
+    }
+    const generation = pollGeneration;
+    const controller = new AbortController();
+    pollController = controller;
+    loadGallery({
+      rebuild: false,
+      poll: true,
+      foreground,
+      controller,
+      isCurrent: () => generation === pollGeneration,
+    }).finally(() => {
+      if (generation !== pollGeneration) return;
+      pollController = null;
+      if (pollPending) {
+        const foreground = pollForegroundPending;
+        pollPending = false;
+        pollForegroundPending = false;
+        requestPoll({ foreground });
+      }
+    });
   }
 
   function startPolling() {
     if (pollTimer) return;
     setConnectionState('polling', 'Live (polling)');
-    pollTimer = setInterval(() => loadGallery({ rebuild: false, poll: true }), POLL_INTERVAL_MS);
-    loadGallery({ rebuild: false, poll: true });
+    pollTimer = setInterval(requestPoll, POLL_INTERVAL_MS);
+    requestPoll();
   }
 
   function stopPolling() {
     if (!pollTimer) return;
     clearInterval(pollTimer);
     pollTimer = null;
+    pollGeneration += 1;
+    pollPending = false;
+    pollForegroundPending = false;
+    if (pollController) pollController.abort();
+    pollController = null;
   }
 
   function scheduleReconnect() {
@@ -643,7 +705,8 @@
     if (e.key === 'Enter') submitSessionCode();
   });
   refreshBtn.addEventListener('click', () => {
-    loadGallery();
+    if (pollTimer) requestPoll({ foreground: true });
+    else loadGallery();
     connectRealtime();
   });
 
@@ -678,6 +741,6 @@
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState !== 'visible') return;
     connectRealtime();
-    if (pollTimer) loadGallery({ rebuild: false, poll: true });
+    if (pollTimer) requestPoll();
   });
 })();

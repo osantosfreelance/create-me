@@ -180,15 +180,15 @@ function validateImage(mimeType, base64) {
   if (typeof mimeType !== 'string' || !ALLOWED_MIME_TYPES.has(mimeType.toLowerCase())) {
     return { ok: false, error: 'Unsupported image type.' };
   }
-  // Base64 must only contain valid characters (defends against attempts to
-  // smuggle non-image data through this field).
-  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(base64)) {
-    return { ok: false, error: 'Image data is not valid base64.' };
-  }
   // Rough decoded-size check without allocating a buffer for oversized input.
   const approxBytes = Math.floor((base64.length * 3) / 4);
   if (approxBytes > MAX_IMAGE_BYTES) {
     return { ok: false, error: 'Image is too large (max 10MB).' };
+  }
+  // Base64 must only contain valid characters (defends against attempts to
+  // smuggle non-image data through this field).
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(base64)) {
+    return { ok: false, error: 'Image data is not valid base64.' };
   }
   return { ok: true };
 }

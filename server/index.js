@@ -28,7 +28,7 @@ const storage = require('./storage');
 const credits = require('./credits');
 const saveReceipts = new Map();
 const variantJobs = createJobStore();
-const { savePhoto, findPhoto, listPhotosForSession, setHidden, deletePhoto, UUID_PATTERN, MIME_EXTENSIONS } = storage;
+const { savePhoto, openPhoto, findPhoto, listPhotosForSession, setHidden, deletePhoto, UUID_PATTERN, MIME_EXTENSIONS } = storage;
 const { attachRealtime, broadcastPhoto, broadcastPhotoUpdated, broadcastPhotoDeleted, broadcastSettings, broadcastSpotlight } = require('./realtime');
 const wallSpotlight = require('./wall-spotlight');
 const { configForSession, findPreset, readFraming, writeFraming, validatePhotoZoom } = require('./kiosk-config');
@@ -708,10 +708,11 @@ const PHOTO_VIEWER_PATH = path.join(__dirname, '..', 'public', 'photo.html');
 
 app.get(`/:uuid(${UUID_ROUTE_PATTERN})`, async (req, res) => {
   try {
-    const photo = await findPhoto(req.params.uuid);
+    const photo = await openPhoto(req.params.uuid);
     if (!photo) {
       return res.status(404).send('Photo not found.');
     }
+    await photo.handle.close();
     res.set('Cache-Control', 'private, no-cache');
     res.sendFile(PHOTO_VIEWER_PATH);
   } catch (err) {
@@ -721,23 +722,59 @@ app.get(`/:uuid(${UUID_ROUTE_PATTERN})`, async (req, res) => {
 });
 
 app.get(`/:uuid(${UUID_ROUTE_PATTERN})/image`, async (req, res) => {
+  let photo;
+  let stream;
   try {
-    const photo = await findPhoto(req.params.uuid);
+    photo = await openPhoto(req.params.uuid);
     if (!photo) {
       return res.status(404).send('Photo not found.');
     }
-    // Saved photos are immutable and keyed by a random UUID, so they're safe
-    // to cache — but keep it private: the URL is the only thing protecting a
-    // photo, so shared/proxy caches must not hold a copy.
+    if (res.destroyed) {
+      await photo.handle.close();
+      return;
+    }
+    const { stat } = photo;
     res.set('Cache-Control', 'private, max-age=3600');
+    res.set('ETag', `W/"${req.params.uuid}-${stat.size.toString(16)}-${Math.trunc(stat.mtimeMs).toString(16)}"`);
+    res.set('Content-Length', String(stat.size));
     if (req.query.download === '1') {
       const ext = MIME_EXTENSIONS.get(photo.mimeType) || 'jpg';
       res.attachment(`create-me-${req.params.uuid.slice(0, 8)}.${ext}`);
     }
-    res.type(photo.mimeType).send(photo.buffer);
+    res.type(photo.mimeType);
+    if (req.fresh) {
+      await photo.handle.close();
+      return res.status(304).end();
+    }
+    if (req.method === 'HEAD') {
+      await photo.handle.close();
+      return res.end();
+    }
+    stream = photo.handle.createReadStream();
+    res.on('close', () => stream.destroy());
+    stream.on('error', (err) => {
+      photo.invalidate(err);
+      console.error(`[${req.requestId}] photo-fetch:failed`, err.message);
+      if (res.destroyed) return;
+      if (res.headersSent) return res.destroy(err);
+      res.removeHeader('Cache-Control');
+      res.removeHeader('Content-Disposition');
+      res.removeHeader('Content-Length');
+      res.removeHeader('ETag');
+      res.status(404).type('html').send('Photo not found.');
+    });
+    stream.pipe(res);
   } catch (err) {
+    if (stream) stream.destroy();
+    else if (photo) await photo.handle.close().catch(() => {});
     console.error(`[${req.requestId}] photo-fetch:failed`, err.message);
-    res.status(500).send('Could not load photo.');
+    if (res.destroyed) return;
+    if (res.headersSent) return res.destroy(err);
+    res.removeHeader('Cache-Control');
+    res.removeHeader('Content-Disposition');
+    res.removeHeader('Content-Length');
+    res.removeHeader('ETag');
+    res.status(500).type('html').send('Could not load photo.');
   }
 });
 

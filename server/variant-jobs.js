@@ -9,6 +9,7 @@ const { identityVerdict } = require('./identity');
 // In memory on purpose: the service runs as a single Cloud Run instance
 // (max-instances=1), like the save receipts.
 const JOB_TTL_MS = 10 * 60 * 1000;
+const MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
 
 class VariantJob {
   constructor({ sessionCode, count, minScore, expires }) {
@@ -104,20 +105,50 @@ class VariantJob {
   }
 }
 
-function createJobStore({ ttlMs = JOB_TTL_MS, now = Date.now } = {}) {
+function createJobStore({ ttlMs = JOB_TTL_MS, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout } = {}) {
   const jobs = new Map();
+  let expiryTimer = null;
+
+  function pruneExpired(t) {
+    for (const [token, job] of jobs) if (job.expires < t) jobs.delete(token);
+  }
+
+  function scheduleExpiry() {
+    if (expiryTimer !== null) clearTimer(expiryTimer);
+    expiryTimer = null;
+    let earliest = Infinity;
+    for (const job of jobs.values()) if (job.expires < earliest) earliest = job.expires;
+    if (earliest === Infinity) return;
+    const delay = Math.min(MAX_TIMER_DELAY_MS, Math.max(1, Math.floor(earliest - now()) + 1));
+    expiryTimer = setTimer(expireJobs, delay);
+    expiryTimer.unref();
+  }
+
+  function expireJobs() {
+    expiryTimer = null;
+    pruneExpired(now());
+    scheduleExpiry();
+  }
 
   function create({ sessionCode, count, minScore }) {
     const t = now();
-    for (const [token, job] of jobs) if (job.expires < t) jobs.delete(token);
+    pruneExpired(t);
     const job = new VariantJob({ sessionCode, count, minScore, expires: t + ttlMs });
     jobs.set(job.token, job);
+    scheduleExpiry();
     return job;
   }
 
   function get(token, sessionCode) {
     const job = typeof token === 'string' ? jobs.get(token) : null;
-    return job && job.sessionCode === sessionCode && job.expires >= now() ? job : null;
+    if (!job) return null;
+    const t = now();
+    if (job.expires < t) {
+      jobs.delete(token);
+      scheduleExpiry();
+      return null;
+    }
+    return job.sessionCode === sessionCode && job.expires >= t ? job : null;
   }
 
   return { create, get };

@@ -1467,7 +1467,11 @@
     if (!state) return;
     state.cancelled = true;
     if (state.resolveChoice) state.resolveChoice(false);
-    state.timers.forEach(clearTimeout);
+    state.resolveCancellation(null);
+    state.timers.forEach((resolve, timer) => {
+      clearTimeout(timer);
+      resolve();
+    });
     state.timers.clear();
     state.resolveFilmed();
     flushDeferredCameraRestart();
@@ -1481,16 +1485,21 @@
   function startDance() {
     stopDance();
     if (!danceGifEnabled || !window.gifEncoder || !mediaStream) return null;
-    const state = { phase: 'asking', cancelled: false, timers: new Set() };
+    const state = { phase: 'asking', cancelled: false, timers: new Map() };
     state.filmed = new Promise((resolve) => { state.resolveFilmed = resolve; });
     state.choice = new Promise((resolve) => { state.resolveChoice = resolve; });
+    state.cancellation = new Promise((resolve) => { state.resolveCancellation = resolve; });
     dance = state;
     const wait = (ms) => new Promise((resolve) => {
+      if (state.cancelled) {
+        resolve();
+        return;
+      }
       const timer = setTimeout(() => {
         state.timers.delete(timer);
         resolve();
       }, ms);
-      state.timers.add(timer);
+      state.timers.set(timer, resolve);
     });
 
     danceBox.hidden = false;
@@ -1514,8 +1523,12 @@
       danceAsk.hidden = true;
       danceStage.classList.add('is-countdown');
       danceStatus.textContent = 'Get ready to dance! 🕺💃';
-      const [frameImage, watermark] = await Promise.all([photoFrameImagePromise, watermarkImagePromise]);
+      const assets = await Promise.race([
+        Promise.all([photoFrameImagePromise, watermarkImagePromise]),
+        state.cancellation,
+      ]);
       if (state.cancelled) return null;
+      const [frameImage, watermark] = assets;
       danceCountdownBox.hidden = false;
       for (let n = danceCountdownSeconds; n > 0; n -= 1) {
         if (state.cancelled) return null;
@@ -1579,23 +1592,30 @@
       if (frames.length < 2) return null;
 
       const shouldContinue = () => !state.cancelled;
-      let bytes = await window.gifEncoder.encodeAsync({
-        width: DANCE_SIZE,
-        height: DANCE_SIZE,
-        frames,
-        order: window.gifEncoder.boomerangOrder(frames.length),
-        delayCs: DANCE_DELAY_CS,
-      }, { shouldContinue });
+      let bytes = await Promise.race([
+        window.gifEncoder.encodeAsync({
+          width: DANCE_SIZE,
+          height: DANCE_SIZE,
+          frames,
+          order: window.gifEncoder.boomerangOrder(frames.length),
+          delayCs: DANCE_DELAY_CS,
+        }, { shouldContinue }),
+        state.cancellation,
+      ]);
+      if (state.cancelled) return null;
       if (bytes && bytes.length > DANCE_MAX_BYTES) {
         // A very busy scene: keep every other frame (same speed, choppier).
         const half = frames.filter((_, i) => i % 2 === 0);
-        bytes = await window.gifEncoder.encodeAsync({
-          width: DANCE_SIZE,
-          height: DANCE_SIZE,
-          frames: half,
-          order: window.gifEncoder.boomerangOrder(half.length),
-          delayCs: DANCE_DELAY_CS * 2,
-        }, { shouldContinue });
+        bytes = await Promise.race([
+          window.gifEncoder.encodeAsync({
+            width: DANCE_SIZE,
+            height: DANCE_SIZE,
+            frames: half,
+            order: window.gifEncoder.boomerangOrder(half.length),
+            delayCs: DANCE_DELAY_CS * 2,
+          }, { shouldContinue }),
+          state.cancellation,
+        ]);
       }
       if (!bytes || state.cancelled || bytes.length > DANCE_MAX_BYTES) return null;
       state.phase = 'ready';
@@ -1604,7 +1624,7 @@
     };
 
     state.gif = film().catch((err) => {
-      console.warn('Dance GIF failed.', err);
+      if (!state.cancelled) console.warn('Dance GIF failed.', err);
       return null;
     }).finally(() => {
       state.resolveFilmed();
