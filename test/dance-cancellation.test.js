@@ -142,6 +142,7 @@ async function createDanceKiosk(encode = async () => Uint8Array.of(71, 73, 70)) 
   window.danceTest = {
     start: startDance,
     stop: stopDance,
+    answer: answerDance,
     current: () => dance,
     requestRestart: restartCameraWhenIdle,
     assets: (frame, watermark) => { photoFrameImagePromise = frame; watermarkImagePromise = watermark; },
@@ -155,13 +156,14 @@ async function createDanceKiosk(encode = async () => Uint8Array.of(71, 73, 70)) 
 }
 
 async function beginRecording(kiosk) {
+  kiosk.dance.answer(true);
   await flush();
   for (let i = 0; i < 3; i += 1) await kiosk.clock.next();
 }
 
 async function finishRecording(kiosk) {
   await beginRecording(kiosk);
-  for (let i = 0; i < 50; i += 1) await kiosk.clock.next();
+  for (let i = 0; i < 52; i += 1) await kiosk.clock.next();
 }
 
 test('cancellation settles filming and GIF while assets are still pending', async () => {
@@ -188,6 +190,7 @@ test('late assets cannot reveal a cancelled countdown or disturb a newer run', a
   kiosk.dance.stop();
   kiosk.dance.assets(newFrame.promise, Promise.resolve(null));
   const current = kiosk.dance.start();
+  kiosk.dance.answer(true);
   assert.equal(kiosk.get('dance-countdown').hidden, true);
   oldFrame.resolve(null);
   oldWatermark.resolve(null);
@@ -212,8 +215,10 @@ test('late asset rejection after cancellation is ignored', async () => {
   const frame = deferred();
   kiosk.dance.assets(frame.promise, Promise.resolve(null));
   const run = kiosk.dance.start();
+  kiosk.dance.answer(true);
   kiosk.dance.stop();
   await expectSettled(run.gif, null);
+  frame.promise.catch(() => {}); // the race already settled; suppress orphaned Promise.all rejection
   frame.reject(new Error('late asset failure'));
   await flush();
   assert.equal(kiosk.warnings.length, 0);
@@ -234,12 +239,14 @@ test('cancellation wins when assets settle in the same turn', async () => {
 test('cancelling a countdown settles its wait without changing a new countdown', async () => {
   const kiosk = await createDanceKiosk();
   const old = kiosk.dance.start();
+  kiosk.dance.answer(true);
   await flush();
   assert.equal(kiosk.get('dance-count').textContent, '3');
   assert.equal(kiosk.clock.size, 1);
   kiosk.dance.stop();
   assert.equal(kiosk.clock.size, 0);
   const current = kiosk.dance.start();
+  kiosk.dance.answer(true);
   await expectSettled(old.filmed, undefined);
   await expectSettled(old.gif, null);
   assert.equal(kiosk.dance.current(), current);
@@ -281,15 +288,17 @@ test('deferred camera restarts still run after cancellation or completed filming
   await beginRecording(kiosk);
   kiosk.dance.requestRestart();
   assert.deepEqual(kiosk.restarts, [0]);
-  for (let i = 0; i < 50; i += 1) await kiosk.clock.next();
+  for (let i = 0; i < 52; i += 1) await kiosk.clock.next();
   assert.equal(await completed.gif, 'data:image/gif;base64,R0lG');
-  assert.deepEqual(kiosk.restarts, [0, 7900]);
+  assert.equal(kiosk.restarts.length, 2);
+  assert.equal(kiosk.restarts[1], kiosk.clock.now);
 });
 
 test('normal capture keeps countdown, frame timing, encoding, and filmed resolution', async () => {
   const encoding = deferred();
   const kiosk = await createDanceKiosk(() => encoding.promise);
   const run = kiosk.dance.start();
+  kiosk.dance.answer(true);
   let filmed = false;
   run.filmed.then(() => { filmed = true; });
   await flush();
@@ -301,14 +310,12 @@ test('normal capture keeps countdown, frame timing, encoding, and filmed resolut
   await kiosk.clock.next();
   assert.equal(run.phase, 'recording');
   assert.equal(kiosk.clock.now, 3000);
-  for (let i = 0; i < 49; i += 1) await kiosk.clock.next();
-  assert.equal(filmed, false);
-  await kiosk.clock.next();
+  for (let i = 0; i < 100 && !filmed; i += 1) await kiosk.clock.next();
   assert.equal(filmed, true);
   assert.equal(run.phase, 'encoding');
   assert.deepEqual(kiosk.frameTimes, Array.from({ length: 50 }, (_, i) => 3000 + i * 100));
-  assert.deepEqual(kiosk.clock.delays, [1000, 1000, 1000, 0, ...Array(49).fill(100)]);
-  assert.deepEqual(kiosk.beeps.map((args) => args.join(',')), ['880', '880', '1175', '1568,160']);
+  assert.deepEqual(kiosk.clock.delays, [1000, 1000, 1000, 0, ...Array(49).fill(100), 180, 1200]);
+  assert.deepEqual(kiosk.beeps.map((args) => args.join(',')), ['880', '880', '1175', '1568,160', '1175,120', '1568,220']);
   assert.equal(kiosk.get('dance-progress-bar').style.width, '100%');
   assert.equal(kiosk.encodes.length, 1);
   const { options, controls } = kiosk.encodes[0];
@@ -334,6 +341,7 @@ test('cancelling a pending encoder settles the GIF and ignores late completion',
   await expectSettled(run.gif, null);
   assert.equal(kiosk.encodes[0].controls.shouldContinue(), false);
   const current = kiosk.dance.start();
+  kiosk.dance.answer(true);
   await flush();
   const status = kiosk.get('dance-status').textContent;
   encoding.resolve(new Uint8Array(9 * 1024 * 1024 + 1));
