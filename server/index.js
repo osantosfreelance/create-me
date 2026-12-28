@@ -20,19 +20,14 @@ const http = require('http');
 const https = require('https');
 const helmet = require('helmet');
 const rateLimit = require('express-rate-limit');
-const { generateImage, detectFace, verifyIdentity, isConfigured, parseImageSize } = require('./gemini');
-const { validatePrompt, validateImage, validateSavedImage } = require('./guardrails');
-const { IDENTITY_LEVELS, resolveIdentityLevel } = require('./identity');
-const { createJobStore } = require('./variant-jobs');
+const { generateImage, isConfigured } = require('./gemini');
+const { validatePrompt, validateImage } = require('./guardrails');
 const storage = require('./storage');
 const credits = require('./credits');
 const saveReceipts = new Map();
-const variantJobs = createJobStore();
-const { savePhoto, openPhoto, findPhoto, listPhotosForSession, setHidden, deletePhoto, UUID_PATTERN, MIME_EXTENSIONS } = storage;
-const { attachRealtime, broadcastPhoto, broadcastPhotoUpdated, broadcastPhotoDeleted, broadcastSettings, broadcastSpotlight } = require('./realtime');
-const wallSpotlight = require('./wall-spotlight');
+const { savePhoto, findPhoto, listPhotosForSession, setHidden, deletePhoto, UUID_PATTERN } = storage;
+const { attachRealtime, broadcastPhoto, broadcastPhotoUpdated, broadcastPhotoDeleted } = require('./realtime');
 const { configForSession, findPreset, readFraming, writeFraming, validatePhotoZoom } = require('./kiosk-config');
-const kioskSettings = require('./kiosk-settings');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -203,30 +198,13 @@ app.get('/api/kiosk-config', sessionCodeMiddleware, async (req, res) => {
     console.error(`[${req.requestId}] framing:read-failed`, err.message);
     return null;
   });
-  const settings = await kioskSettings.readSettings(sessionCode).catch((err) => {
-    console.error(`[${req.requestId}] settings:read-failed`, err.message);
-    return null;
-  });
   res.set('Cache-Control', 'no-store');
   res.json({
     attractShowsRecentPhotos: cfg.attractShowsRecentPhotos,
     samples: cfg.samples,
     presets: cfg.presets,
     photoZoom: override || cfg.photoZoom,
-    settings,
   });
-});
-
-// Shared operator settings for the caller's session (see server/kiosk-settings.js).
-// Kiosks re-read them when the operator menu opens and when an attendee starts.
-app.get('/api/kiosk-settings', sessionCodeMiddleware, async (req, res) => {
-  try {
-    res.set('Cache-Control', 'no-store');
-    res.json({ settings: await kioskSettings.readSettings(resolveSession(req).sessionCode) });
-  } catch (err) {
-    console.error(`[${req.requestId}] settings:read-failed`, err.message);
-    res.status(503).json({ error: 'Could not load kiosk settings.' });
-  }
 });
 
 // Operator PIN unlocks the kiosk's hidden admin sheet (change session, exit
@@ -241,18 +219,6 @@ const operatorLimiter = rateLimit({
   message: { error: 'Too many attempts. Please wait a few minutes.' },
 });
 
-// Failed PIN attempts are counted once across every PIN-protected endpoint,
-// so adding endpoints never multiplies the guessing rate. Settings uses only
-// this one, so an operator flipping several settings is never locked out.
-const pinFailureLimiter = rateLimit({
-  windowMs: 5 * 60 * 1000,
-  max: 10,
-  skipSuccessfulRequests: true,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: { error: 'Too many attempts. Please wait a few minutes.' },
-});
-
 function pinMatches(candidate) {
   // Hash both sides so timingSafeEqual gets equal-length buffers and the
   // comparison time doesn't leak the PIN's length either.
@@ -261,7 +227,7 @@ function pinMatches(candidate) {
   return crypto.timingSafeEqual(a, b);
 }
 
-app.post('/api/operator/verify', operatorLimiter, pinFailureLimiter, (req, res) => {
+app.post('/api/operator/verify', operatorLimiter, (req, res) => {
   if (!OPERATOR_PIN) {
     return res.status(404).json({ error: 'Operator panel is disabled (OPERATOR_PIN is not set).' });
   }
@@ -274,7 +240,7 @@ app.post('/api/operator/verify', operatorLimiter, pinFailureLimiter, (req, res) 
   res.json({ ok: true });
 });
 
-app.post('/api/operator/framing', operatorLimiter, pinFailureLimiter, sessionCodeMiddleware, async (req, res) => {
+app.post('/api/operator/framing', operatorLimiter, sessionCodeMiddleware, async (req, res) => {
   const pin = req.body && typeof req.body.pin === 'string' ? req.body.pin.trim() : '';
   if (!OPERATOR_PIN) return res.status(404).json({ error: 'Operator panel is disabled.' });
   if (!pin || pin.length > 64 || !pinMatches(pin)) return res.status(401).json({ error: 'Incorrect PIN.' });
@@ -291,24 +257,6 @@ app.post('/api/operator/framing', operatorLimiter, pinFailureLimiter, sessionCod
   }
 });
 
-app.post('/api/operator/settings', pinFailureLimiter, sessionCodeMiddleware, async (req, res) => {
-  const pin = req.body && typeof req.body.pin === 'string' ? req.body.pin.trim() : '';
-  if (!OPERATOR_PIN) return res.status(404).json({ error: 'Operator panel is disabled.' });
-  if (!pin || pin.length > 64 || !pinMatches(pin)) return res.status(401).json({ error: 'Incorrect PIN.' });
-  const check = kioskSettings.validateUpdate(req.body.settings);
-  if (!check.ok) return res.status(400).json({ error: check.error });
-  const { sessionCode } = resolveSession(req);
-  try {
-    const settings = await kioskSettings.updateSettings(sessionCode, check.value);
-    console.log(`[${req.requestId}] settings:updated keys=${Object.keys(check.value).join(',') || 'none'}`);
-    broadcastSettings(sessionCode, settings);
-    res.json({ settings });
-  } catch (err) {
-    console.error(`[${req.requestId}] settings:write-failed`, err.message);
-    res.status(503).json({ error: 'Could not save settings.' });
-  }
-});
-
 app.get('/api/credits', sessionCodeMiddleware, async (req, res) => {
   try {
     res.set('Cache-Control', 'no-store');
@@ -319,13 +267,12 @@ app.get('/api/credits', sessionCodeMiddleware, async (req, res) => {
   }
 });
 
-function createSaveReceipt(sessionCode, remaining, gifRemaining = 0) {
+function createSaveReceipt(sessionCode, allowance) {
   const receipt = crypto.randomBytes(32).toString('hex');
   const now = Date.now();
   for (const [token, entry] of saveReceipts) if (entry.expires < now) saveReceipts.delete(token);
-  const receiptEntry = { sessionCode, expires: now + 30 * 60 * 1000, remaining, gifRemaining };
-  saveReceipts.set(receipt, receiptEntry);
-  return { receipt, receiptEntry };
+  saveReceipts.set(receipt, { sessionCode, expires: now + 30 * 60 * 1000, remaining: allowance });
+  return receipt;
 }
 
 // Continue without AI still consumes one generation and can save its original
@@ -335,15 +282,14 @@ app.post('/api/credits/reserve', generateLimiter, sessionCodeMiddleware, async (
   try {
     const remaining = await credits.reserve(sessionCode);
     if (remaining === null) return res.status(403).json({ error: 'No generations remaining. Please ask the operator.' });
-    const { receipt } = createSaveReceipt(sessionCode, 1);
-    res.json({ remaining, saveReceipt: receipt });
+    res.json({ remaining, saveReceipt: createSaveReceipt(sessionCode, 1) });
   } catch (err) {
     console.error(`[${req.requestId}] credits:reserve-failed`, err.message);
     res.status(503).json({ error: 'Could not reserve a generation. Please ask the operator.' });
   }
 });
 
-app.post('/api/operator/credits', operatorLimiter, pinFailureLimiter, sessionCodeMiddleware, async (req, res) => {
+app.post('/api/operator/credits', operatorLimiter, sessionCodeMiddleware, async (req, res) => {
   const pin = req.body && typeof req.body.pin === 'string' ? req.body.pin.trim() : '';
   if (!OPERATOR_PIN) return res.status(404).json({ error: 'Operator panel is disabled.' });
   if (!pin || pin.length > 64 || !pinMatches(pin)) return res.status(401).json({ error: 'Incorrect PIN.' });
@@ -380,40 +326,19 @@ function buildPrompt(assetIndex, presetId, freeText) {
 app.post('/api/generate', generateLimiter, sessionCodeMiddleware, async (req, res) => {
   const opStart = Date.now();
   try {
-    const { imageBase64, mimeType, prompt, presetId, faceImageBase64, faceMimeType, identityCheck, imageSize: imageSizeRaw, danceGif } = req.body || {};
+    const { imageBase64, mimeType, prompt, presetId } = req.body || {};
     const { assetIndex, sessionCode } = resolveSession(req);
     const promptChars = typeof prompt === 'string' ? prompt.length : 0;
     const imageBytesApprox = typeof imageBase64 === 'string' ? Math.floor((imageBase64.length * 3) / 4) : 0;
-    const identityLevel = resolveIdentityLevel(identityCheck);
 
     console.log(
-      `[${req.requestId}] generate:start mime=${String(mimeType || '').toLowerCase() || 'unknown'} promptChars=${promptChars} preset=${typeof presetId === 'string' && presetId ? 'yes' : 'no'} imageBytesApprox=${imageBytesApprox} identity=${identityLevel || 'invalid'} faceRef=${faceImageBase64 ? 'yes' : 'no'}`
+      `[${req.requestId}] generate:start mime=${String(mimeType || '').toLowerCase() || 'unknown'} promptChars=${promptChars} preset=${typeof presetId === 'string' && presetId ? 'yes' : 'no'} imageBytesApprox=${imageBytesApprox}`
     );
 
     const imageCheck = validateImage(mimeType, imageBase64);
     if (!imageCheck.ok) {
       console.warn(`[${req.requestId}] generate:reject image validation failed: ${imageCheck.error}`);
       return res.status(400).json({ error: imageCheck.error });
-    }
-
-    if (!identityLevel) return res.status(400).json({ error: 'Invalid identity check setting.' });
-
-    // Output size chosen in the operator menu; absent = server default.
-    const imageSize = imageSizeRaw === undefined || imageSizeRaw === null || imageSizeRaw === ''
-      ? undefined
-      : parseImageSize(imageSizeRaw);
-    if (imageSize === null) return res.status(400).json({ error: 'Invalid image size setting.' });
-
-    // The face close-up is an optional identity reference cropped by the
-    // kiosk from the same capture; only used when the identity check is on.
-    let faceReference = null;
-    if (faceImageBase64 !== undefined && faceImageBase64 !== null && faceImageBase64 !== '' && IDENTITY_LEVELS[identityLevel] !== null) {
-      const faceCheck = validateImage(faceMimeType, faceImageBase64);
-      if (!faceCheck.ok) {
-        console.warn(`[${req.requestId}] generate:reject face image validation failed: ${faceCheck.error}`);
-        return res.status(400).json({ error: faceCheck.error });
-      }
-      faceReference = { imageBase64: faceImageBase64, mimeType: faceMimeType.toLowerCase() };
     }
 
     const promptCheck = buildPrompt(assetIndex, presetId, prompt);
@@ -431,117 +356,33 @@ app.post('/api/generate', generateLimiter, sessionCodeMiddleware, async (req, re
     }
     if (remaining === null) return res.status(403).json({ error: 'No generations remaining. Please ask the operator.' });
 
-    // Variants run in parallel and the request answers as soon as the first
-    // one is ready, so the attendee waits for the fastest generation, not the
-    // slowest. The other variant and the identity check (each variant scored
-    // for "same person"; a checker error is never flagged) continue in the
-    // background and the kiosk long-polls /api/generate/status for them. One
-    // failed variant (e.g. a safety block on just that sample) shouldn't cost
-    // the attendee the other, so only fail if all of them do.
-    const minScore = IDENTITY_LEVELS[identityLevel];
-    const original = { imageBase64, mimeType: mimeType.toLowerCase() };
-    const job = variantJobs.create({ sessionCode, count: VARIANT_COUNT, minScore });
-    const runVariant = async (i) => {
-      const variantId = `${req.requestId}#${i + 1}`;
-      let image;
-      try {
-        image = await generateImage({
-          ...original,
+    // Variants run in parallel so the attendee waits for the slowest one, not
+    // the sum. One failed variant (e.g. a safety block on just that sample)
+    // shouldn't cost the attendee the other, so only fail if all of them do.
+    const settled = await Promise.allSettled(
+      Array.from({ length: VARIANT_COUNT }, (_, i) =>
+        generateImage({
+          imageBase64,
+          mimeType: mimeType.toLowerCase(),
           prompt: promptCheck.prompt,
-          requestId: variantId,
-          faceReference,
-          imageSize,
-        });
-      } catch (err) {
-        console.warn(`[${variantId}] variant:failed`, err.message);
-        job.setFailed(i, err);
-        return;
-      }
-      console.log(`[${variantId}] variant:ready ms=${Date.now() - opStart}`);
-      job.setImage(i, image);
-      if (minScore === null) return;
-      let score = null;
-      try {
-        score = await verifyIdentity({ original, result: image, faceReference, requestId: variantId });
-        console.log(`[${variantId}] identity:score=${score} min=${minScore} ms=${Date.now() - opStart}`);
-      } catch (err) {
-        console.warn(`[${variantId}] identity:check-failed`, err.message);
-      }
-      job.setScore(i, score);
-    };
-    const tasks = Array.from({ length: VARIANT_COUNT }, (_, i) => runVariant(i));
-    await job.firstResult();
-    if (!job.readyCount) throw job.variants[0].error;
-    Promise.all(tasks).then(() => {
-      const flagged = job.variants.filter((v) => v.identity === 'warn').length;
-      console.log(`[${req.requestId}] generate:complete variants=${job.readyCount}/${VARIANT_COUNT} identityFlagged=${flagged} totalMs=${Date.now() - opStart}`);
-    });
-
-    // The receipt allows one save per delivered variant; later variants add
-    // to it as they arrive (re-registering it, since a used-up receipt is
-    // removed from the map). When the kiosk films a dance boomerang while the
-    // attendee waits, it also allows saving that one GIF.
-    const { receipt, receiptEntry } = createSaveReceipt(sessionCode, job.readyCount, danceGif === true ? 1 : 0);
-    job.onReady = () => {
-      receiptEntry.remaining += 1;
-      saveReceipts.set(receipt, receiptEntry);
-    };
-
-    const snapshot = job.snapshot();
-    console.log(
-      `[${req.requestId}] generate:first-result variants=${job.readyCount}/${VARIANT_COUNT} imageSize=${imageSize || 'default'} totalMs=${Date.now() - opStart}`
+          requestId: `${req.requestId}#${i + 1}`,
+        })
+      )
     );
-    res.json({ ...snapshot, jobToken: job.token, remaining, saveReceipt: receipt });
+    const images = settled.filter((s) => s.status === 'fulfilled').map((s) => s.value);
+    if (!images.length) throw settled[0].reason;
+
+    const resultBytesApprox = images.reduce((sum, img) => sum + Math.floor((img.imageBase64.length * 3) / 4), 0);
+    console.log(
+      `[${req.requestId}] generate:success variants=${images.length}/${VARIANT_COUNT} imageBytesApprox=${resultBytesApprox} totalMs=${Date.now() - opStart}`
+    );
+
+    res.json({ images, remaining, saveReceipt: createSaveReceipt(sessionCode, images.length) });
   } catch (err) {
     // Never log err.request/response bodies here — they may contain image data.
     console.error(`[${req.requestId}] generate:failed`, err.message);
     const status = err.statusCode || 502;
     res.status(status).json({ error: err.publicMessage || 'Image generation failed. Please try again.' });
-  }
-});
-
-// Long-poll for the rest of a generation: variants that weren't ready when
-// /api/generate answered and identity-check verdicts. Answers as soon as
-// something changed since `version` (or after ~20s with no change).
-const generateStatusLimiter = rateLimit({
-  windowMs: 60 * 1000,
-  max: 60,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: { error: 'Too many requests. Please wait a moment and try again.' },
-});
-
-app.post('/api/generate/status', generateStatusLimiter, sessionCodeMiddleware, async (req, res) => {
-  const { jobToken, version, have } = req.body || {};
-  const job = variantJobs.get(jobToken, resolveSession(req).sessionCode);
-  if (!job) return res.status(404).json({ error: 'That result is no longer available.' });
-  await job.waitForChange(Number.isInteger(version) ? version : -1, 20 * 1000);
-  const known = Array.isArray(have) ? have.filter(Number.isInteger) : [];
-  res.json(job.snapshot(known));
-});
-
-// Locates the attendee's face in the capture so the kiosk can crop a close-up
-// identity reference while they pick a style. Only called when the identity
-// check is on; free for the attendee (no credit), but rate-limited because it
-// is a model call.
-const faceBoxLimiter = rateLimit({
-  windowMs: 60 * 1000,
-  max: 12,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: { error: 'Too many requests. Please wait a moment and try again.' },
-});
-
-app.post('/api/face-box', faceBoxLimiter, sessionCodeMiddleware, async (req, res) => {
-  try {
-    const { imageBase64, mimeType } = req.body || {};
-    const imageCheck = validateImage(mimeType, imageBase64);
-    if (!imageCheck.ok) return res.status(400).json({ error: imageCheck.error });
-    const box = await detectFace({ imageBase64, mimeType: mimeType.toLowerCase(), requestId: req.requestId });
-    res.json({ box });
-  } catch (err) {
-    console.warn(`[${req.requestId}] face-box:failed`, err.message);
-    res.status(err.statusCode || 502).json({ error: 'Face detection failed.' });
   }
 });
 
@@ -565,12 +406,8 @@ app.post('/api/photos', saveLimiter, sessionCodeMiddleware, async (req, res) => 
   try {
     const { imageBase64, mimeType, saveReceipt } = req.body || {};
     const { sessionCode } = resolveSession(req);
-    // GIFs (the dance boomerang) draw on their own allowance so a receipt can
-    // never be stretched into extra photo saves, or vice versa.
-    const allowance = typeof mimeType === 'string' && mimeType.toLowerCase() === 'image/gif' ? 'gifRemaining' : 'remaining';
     const receipt = typeof saveReceipt === 'string' && saveReceipts.get(saveReceipt);
-    const hasAllowance = () => receipt.expires >= Date.now() && receipt[allowance] > 0;
-    const eligibleReceipt = receipt && receipt.sessionCode === sessionCode && hasAllowance();
+    const eligibleReceipt = receipt && receipt.sessionCode === sessionCode && receipt.expires >= Date.now() && receipt.remaining > 0;
     if (!eligibleReceipt) {
       let remaining;
       try {
@@ -581,16 +418,16 @@ app.post('/api/photos', saveLimiter, sessionCodeMiddleware, async (req, res) => 
       if (remaining === 0) return res.status(403).json({ error: 'No generations remaining. Please ask the operator.' });
     }
 
-    const imageCheck = validateSavedImage(mimeType, imageBase64);
+    const imageCheck = validateImage(mimeType, imageBase64);
     if (!imageCheck.ok) {
       console.warn(`[${req.requestId}] save:reject image validation failed: ${imageCheck.error}`);
       return res.status(400).json({ error: imageCheck.error });
     }
 
-    const claimedReceipt = eligibleReceipt && hasAllowance();
+    const claimedReceipt = eligibleReceipt && receipt.expires >= Date.now() && receipt.remaining > 0;
     if (claimedReceipt) {
-      receipt[allowance] -= 1;
-      if (receipt.remaining === 0 && !receipt.gifRemaining) saveReceipts.delete(saveReceipt);
+      receipt.remaining -= 1;
+      if (receipt.remaining === 0) saveReceipts.delete(saveReceipt);
     } else if (receipt && receipt.sessionCode === sessionCode) {
       return res.status(403).json({ error: 'This save authorization has expired or was already used.' });
     }
@@ -599,7 +436,7 @@ app.post('/api/photos', saveLimiter, sessionCodeMiddleware, async (req, res) => 
       saved = await savePhoto({ imageBase64, mimeType: mimeType.toLowerCase(), sessionCode });
     } catch (err) {
       if (claimedReceipt) {
-        receipt[allowance] += 1;
+        receipt.remaining += 1;
         saveReceipts.set(saveReceipt, receipt);
       }
       throw err;
@@ -612,9 +449,6 @@ app.post('/api/photos', saveLimiter, sessionCodeMiddleware, async (req, res) => 
     // Push to any operator portals watching this session so their gallery
     // updates without a manual refresh.
     broadcastPhoto(sessionCode, { id, createdAt });
-    // The wall holds the new photo until the kiosk moves on.
-    wallSpotlight.setSpotlight(sessionCode, id);
-    broadcastSpotlight(sessionCode, id);
 
     res.json({ id, url });
   } catch (err) {
@@ -628,8 +462,7 @@ app.get('/api/photos', sessionCodeMiddleware, async (req, res) => {
   try {
     const { sessionCode } = resolveSession(req);
     const photos = await listPhotosForSession(sessionCode);
-    // Polling walls (no WebSocket) learn the spotlight from here.
-    res.json({ photos, spotlight: wallSpotlight.getSpotlight(sessionCode) });
+    res.json({ photos });
   } catch (err) {
     console.error(`[${req.requestId}] list-photos:failed`, err.message);
     res.status(500).json({ error: 'Could not load saved photos.' });
@@ -658,7 +491,6 @@ app.patch('/api/photos/:id', moderationLimiter, sessionCodeMiddleware, async (re
     if (!updated) return res.status(404).json({ error: 'Photo not found.' });
     console.log(`[${req.requestId}] moderate:${hidden ? 'hide' : 'unhide'} id=${updated.id}`);
     broadcastPhotoUpdated(sessionCode, updated);
-    if (hidden && wallSpotlight.releaseSpotlight(sessionCode, [updated.id])) broadcastSpotlight(sessionCode, null);
     res.json(updated);
   } catch (err) {
     console.error(`[${req.requestId}] moderate:update-failed`, err.message);
@@ -673,27 +505,11 @@ app.delete('/api/photos/:id', moderationLimiter, sessionCodeMiddleware, async (r
     if (!deleted) return res.status(404).json({ error: 'Photo not found.' });
     console.log(`[${req.requestId}] moderate:delete id=${req.params.id}`);
     broadcastPhotoDeleted(sessionCode, req.params.id);
-    if (wallSpotlight.releaseSpotlight(sessionCode, [req.params.id])) broadcastSpotlight(sessionCode, null);
     res.json({ ok: true });
   } catch (err) {
     console.error(`[${req.requestId}] moderate:delete-failed`, err.message);
     res.status(500).json({ error: 'Could not delete photo.' });
   }
-});
-
-// Kiosk moved on (start over, retake, new shot, idle reset): the wall can go
-// back to rotating. Only releases if the spotlight is one of this kiosk's
-// saved photos, so it never cuts short another kiosk's newer save.
-const MAX_RELEASE_IDS = 20;
-app.post('/api/wall/release', moderationLimiter, sessionCodeMiddleware, (req, res) => {
-  const ids = req.body && req.body.ids;
-  if (!Array.isArray(ids) || ids.length > MAX_RELEASE_IDS || !ids.every((id) => typeof id === 'string' && UUID_PATTERN.test(id))) {
-    return res.status(400).json({ error: 'Invalid photo ids.' });
-  }
-  const { sessionCode } = resolveSession(req);
-  const released = wallSpotlight.releaseSpotlight(sessionCode, ids);
-  if (released) broadcastSpotlight(sessionCode, null);
-  res.json({ released });
 });
 
 // QR/link target. `/<uuid>` serves a small viewer page with a Download
@@ -708,11 +524,10 @@ const PHOTO_VIEWER_PATH = path.join(__dirname, '..', 'public', 'photo.html');
 
 app.get(`/:uuid(${UUID_ROUTE_PATTERN})`, async (req, res) => {
   try {
-    const photo = await openPhoto(req.params.uuid);
+    const photo = await findPhoto(req.params.uuid);
     if (!photo) {
       return res.status(404).send('Photo not found.');
     }
-    await photo.handle.close();
     res.set('Cache-Control', 'private, no-cache');
     res.sendFile(PHOTO_VIEWER_PATH);
   } catch (err) {
@@ -722,59 +537,23 @@ app.get(`/:uuid(${UUID_ROUTE_PATTERN})`, async (req, res) => {
 });
 
 app.get(`/:uuid(${UUID_ROUTE_PATTERN})/image`, async (req, res) => {
-  let photo;
-  let stream;
   try {
-    photo = await openPhoto(req.params.uuid);
+    const photo = await findPhoto(req.params.uuid);
     if (!photo) {
       return res.status(404).send('Photo not found.');
     }
-    if (res.destroyed) {
-      await photo.handle.close();
-      return;
-    }
-    const { stat } = photo;
+    // Saved photos are immutable and keyed by a random UUID, so they're safe
+    // to cache — but keep it private: the URL is the only thing protecting a
+    // photo, so shared/proxy caches must not hold a copy.
     res.set('Cache-Control', 'private, max-age=3600');
-    res.set('ETag', `W/"${req.params.uuid}-${stat.size.toString(16)}-${Math.trunc(stat.mtimeMs).toString(16)}"`);
-    res.set('Content-Length', String(stat.size));
     if (req.query.download === '1') {
-      const ext = MIME_EXTENSIONS.get(photo.mimeType) || 'jpg';
+      const ext = photo.mimeType === 'image/png' ? 'png' : photo.mimeType === 'image/webp' ? 'webp' : 'jpg';
       res.attachment(`create-me-${req.params.uuid.slice(0, 8)}.${ext}`);
     }
-    res.type(photo.mimeType);
-    if (req.fresh) {
-      await photo.handle.close();
-      return res.status(304).end();
-    }
-    if (req.method === 'HEAD') {
-      await photo.handle.close();
-      return res.end();
-    }
-    stream = photo.handle.createReadStream();
-    res.on('close', () => stream.destroy());
-    stream.on('error', (err) => {
-      photo.invalidate(err);
-      console.error(`[${req.requestId}] photo-fetch:failed`, err.message);
-      if (res.destroyed) return;
-      if (res.headersSent) return res.destroy(err);
-      res.removeHeader('Cache-Control');
-      res.removeHeader('Content-Disposition');
-      res.removeHeader('Content-Length');
-      res.removeHeader('ETag');
-      res.status(404).type('html').send('Photo not found.');
-    });
-    stream.pipe(res);
+    res.type(photo.mimeType).send(photo.buffer);
   } catch (err) {
-    if (stream) stream.destroy();
-    else if (photo) await photo.handle.close().catch(() => {});
     console.error(`[${req.requestId}] photo-fetch:failed`, err.message);
-    if (res.destroyed) return;
-    if (res.headersSent) return res.destroy(err);
-    res.removeHeader('Cache-Control');
-    res.removeHeader('Content-Disposition');
-    res.removeHeader('Content-Length');
-    res.removeHeader('ETag');
-    res.status(500).type('html').send('Could not load photo.');
+    res.status(500).send('Could not load photo.');
   }
 });
 

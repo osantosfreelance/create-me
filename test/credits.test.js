@@ -87,7 +87,7 @@ async function startCreditsApi(t, script) {
     await fs.rm(dir, { recursive: true, force: true });
   });
   const base = `http://127.0.0.1:${port}`;
-  for (let i = 0; i < 100; i += 1) {
+  for (let i = 0; i < 600; i += 1) {
     try { if ((await fetch(`${base}/api/health`)).ok) break; } catch {}
     if (child.exitCode !== null) throw new Error(output);
     await new Promise((resolve) => setTimeout(resolve, 50));
@@ -96,7 +96,6 @@ async function startCreditsApi(t, script) {
     const response = await fetch(`${base}${endpoint}`, { method: body ? 'POST' : 'GET', headers: { 'Content-Type': 'application/json', 'X-Session-Code': session }, ...(body ? { body: JSON.stringify(body) } : {}) });
     return { status: response.status, body: await response.json() };
   }
-  call.base = base;
   async function reserve(session = 'demo') {
     const response = await fetch(`${base}/api/credits/reserve`, { method: 'POST', headers: { 'X-Session-Code': session } });
     return { status: response.status, body: await response.json() };
@@ -151,14 +150,11 @@ async function createCreditKiosk(fetcher) {
   const window = { localStorage: { getItem: () => null }, addEventListener() {}, matchMedia: () => ({ matches: true }) };
   const context = {
     document, window, console, fetch: fetcher, photoFraming: require('../public/framing'),
-    cameraSelect: require('../public/camera-select'), faceCrop: require('../public/face-crop'),
-    navigator: {}, Image: class { set src(value) { this.onerror(); } },
     getComputedStyle: () => ({ marginBottom: '0' }),
     setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {}, cancelAnimationFrame() {},
   };
   const source = await fs.readFile(path.join(root, 'public/app.js'), 'utf8');
   const setup = `  currentSessionCode = 'demo';
-  identityLevel = 'off';
   capturedImageDataUrl = 'data:image/png;base64,YWJj';
   composeFinalImage = async (image) => image;
   window.creditTest = {
@@ -174,7 +170,7 @@ async function createCreditKiosk(fetcher) {
 }
 
 test('Generate consumes one credit before Save for both variants', async (t) => {
-  const script = `const p = require.resolve('./server/gemini'); require.cache[p] = { id:p, filename:p, loaded:true, exports:{ ...require(p), generateImage:async () => { console.log('MOCKCALL'); return { imageBase64:'YWJj', mimeType:'image/png' }; }, verifyIdentity:async () => 9, isConfigured:async () => true } }; require('./server/index');`;
+  const script = `const p = require.resolve('./server/gemini'); require.cache[p] = { id:p, filename:p, loaded:true, exports:{ generateImage:async () => { console.log('MOCKCALL'); return { imageBase64:'YWJj', mimeType:'image/png' }; }, isConfigured:async () => true } }; require('./server/index');`;
   const { base, call, getOutput } = await startCreditsApi(t, script);
   assert.equal((await call('/api/operator/credits', { pin: '2026', remaining: 1 })).status, 200);
   const requests = [];
@@ -188,13 +184,13 @@ test('Generate consumes one credit before Save for both variants', async (t) => 
   assert.equal(kiosk.get('btn-generate').textContent, 'Generate');
   await kiosk.get('btn-generate').emit('click');
   assert.deepEqual(requests, ['/api/generate']);
-  assert.equal(kiosk.get('screen-result').classList.contains('active'), true, kiosk.get('fatal-error-text').textContent);
+  assert.equal(kiosk.get('screen-result').classList.contains('active'), true);
   assert.equal((await call('/api/credits')).body.remaining, 0);
   assert.equal((await call('/api/photos')).body.photos.length, 0);
   assert.equal((getOutput().match(/MOCKCALL/g) || []).length, 2);
 });
 
-test('Continue reserves once before saving and can save the last-credit photo', { timeout: 10000 }, async (t) => {
+test('Continue reserves once before saving and can save the last-credit photo', { timeout: 30000 }, async (t) => {
   const script = `const p = require.resolve('./server/gemini'); require.cache[p] = { id:p, filename:p, loaded:true, exports:{ generateImage:async () => { throw new Error('unexpected provider call'); }, isConfigured:async () => true } }; require('./server/index');`;
   const { base, call } = await startCreditsApi(t, script);
   assert.equal((await call('/api/operator/credits', { pin: '2026', remaining: 1 })).status, 200);
@@ -345,18 +341,8 @@ test('reservation reports credit storage failures', async (t) => {
 });
 
 test('API enforces credits and allows the last generated result to be saved', async (t) => {
-  const script = `const p = require.resolve('./server/gemini'); require.cache[p] = { id:p, filename:p, loaded:true, exports:{ generateImage:async ({ prompt, requestId }) => { console.log('MOCKCALL'); if (prompt.includes('partial success') && requestId.endsWith('#2')) throw new Error('mock failure'); return { imageBase64:requestId.endsWith('#1') ? 'YWJj' : 'ZGVm', mimeType:'image/png' }; }, verifyIdentity:async ({ requestId }) => (requestId.endsWith('#1') ? 9 : 2), isConfigured:async () => true } }; require('./server/index');`;
+  const script = `const p = require.resolve('./server/gemini'); require.cache[p] = { id:p, filename:p, loaded:true, exports:{ generateImage:async ({ prompt, requestId }) => { console.log('MOCKCALL'); if (prompt.includes('partial success') && requestId.endsWith('#2')) throw new Error('mock failure'); return { imageBase64:requestId.endsWith('#1') ? 'YWJj' : 'ZGVm', mimeType:'image/png' }; }, isConfigured:async () => true } }; require('./server/index');`;
   const { dir, call, getOutput } = await startCreditsApi(t, script);
-  // Follows /api/generate/status until every variant and verdict is in.
-  async function allVariants(generation) {
-    const images = new Map();
-    let snapshot = generation.body;
-    for (;;) {
-      for (const v of snapshot.variants) if (v.imageBase64) images.set(v.index, { imageBase64: v.imageBase64, mimeType: v.mimeType });
-      if (snapshot.done) return { images: [...images.entries()].sort((a, b) => a[0] - b[0]).map(([, img]) => img), identity: snapshot.variants.map((v) => v.identity) };
-      snapshot = (await call('/api/generate/status', { jobToken: generation.body.jobToken, version: snapshot.version, have: [...images.keys()] })).body;
-    }
-  }
   const framing = '/api/operator/framing';
   const defaultZoom = (await call('/api/kiosk-config')).body.photoZoom;
   const photoZoom = { scale: 1.1, marginTop: -0.08 };
@@ -383,61 +369,40 @@ test('API enforces credits and allows the last generated result to be saved', as
   const success = requests.find((result) => result.status === 200);
   assert.ok(success);
   assert.equal(requests.filter((result) => result.status === 403).length, 1);
-  assert.equal((await call('/api/generate/status', { jobToken: success.body.jobToken }, 'other')).status, 404);
-  const { images: successImages, identity } = await allVariants(success);
-  assert.equal(successImages.length, 2);
-  assert.deepEqual(identity, ['ok', 'warn']);
+  assert.equal(success.body.images.length, 2);
   assert.equal(success.body.remaining, 0);
   assert.equal((getOutput().match(/MOCKCALL/g) || []).length, 2);
   assert.equal((await call('/api/photos', { ...image, saveReceipt: success.body.saveReceipt }, 'other')).status, 403);
-  const firstSave = await call('/api/photos', { ...successImages[0], saveReceipt: success.body.saveReceipt });
-  const secondSave = await call('/api/photos', { ...successImages[1], saveReceipt: success.body.saveReceipt });
+  const firstSave = await call('/api/photos', { ...success.body.images[0], saveReceipt: success.body.saveReceipt });
+  const secondSave = await call('/api/photos', { ...success.body.images[1], saveReceipt: success.body.saveReceipt });
   assert.equal(firstSave.status, 200);
   assert.equal(secondSave.status, 200);
   assert.notEqual(firstSave.body.id, secondSave.body.id);
-  for (const [saved, variant] of [[firstSave, successImages[0]], [secondSave, successImages[1]]]) {
+  for (const [saved, variant] of [[firstSave, success.body.images[0]], [secondSave, success.body.images[1]]]) {
     const response = await fetch(`${saved.body.url}/image`);
     assert.equal(response.status, 200);
     assert.deepEqual(Buffer.from(await response.arrayBuffer()), Buffer.from(variant.imageBase64, 'base64'));
   }
   assert.equal((await call('/api/photos', { ...image, saveReceipt: success.body.saveReceipt })).status, 403);
   assert.equal(getOutput().includes(success.body.saveReceipt), false);
-  for (const variant of successImages) assert.equal(getOutput().includes(variant.imageBase64), false);
+  for (const variant of success.body.images) assert.equal(getOutput().includes(variant.imageBase64), false);
 
   assert.equal((await call('/api/operator/credits', { pin: '2026', remaining: 1 })).status, 200);
   const concurrentGeneration = await call('/api/generate', { ...image, prompt: 'blue sky' });
   assert.equal(concurrentGeneration.status, 200);
-  await allVariants(concurrentGeneration);
   const saves = await Promise.all(Array.from({ length: 3 }, () => call('/api/photos', { ...image, saveReceipt: concurrentGeneration.body.saveReceipt })));
   assert.deepEqual(saves.map((result) => result.status).sort(), [200, 200, 403]);
 
   assert.equal((await call('/api/operator/credits', { pin: '2026', remaining: 1 })).status, 200);
   const partialGeneration = await call('/api/generate', { ...image, prompt: 'partial success' });
   assert.equal(partialGeneration.status, 200);
-  assert.equal((await allVariants(partialGeneration)).images.length, 1);
+  assert.equal(partialGeneration.body.images.length, 1);
   assert.equal(partialGeneration.body.remaining, 0);
   assert.equal((await call('/api/photos', { ...image, saveReceipt: partialGeneration.body.saveReceipt })).status, 200);
   assert.equal((await call('/api/photos', { ...image, saveReceipt: partialGeneration.body.saveReceipt })).status, 403);
 });
 
-test('a late variant stays saveable after the first one was saved', async (t) => {
-  const script = `const p = require.resolve('./server/gemini'); require.cache[p] = { id:p, filename:p, loaded:true, exports:{ generateImage:async ({ requestId }) => { if (requestId.endsWith('#2')) await new Promise((r) => setTimeout(r, 400)); return { imageBase64:'YWJj', mimeType:'image/png' }; }, isConfigured:async () => true } }; require('./server/index');`;
-  const { call } = await startCreditsApi(t, script);
-  const image = { imageBase64: 'YWJj', mimeType: 'image/png' };
-  assert.equal((await call('/api/operator/credits', { pin: '2026', remaining: 1 })).status, 200);
-  const generation = await call('/api/generate', { ...image, prompt: 'blue sky', identityCheck: 'off' });
-  assert.equal(generation.status, 200);
-  assert.deepEqual(generation.body.variants.map((v) => v.status), ['ready', 'pending']);
-  const { saveReceipt, jobToken } = generation.body;
-  assert.equal((await call('/api/photos', { ...image, saveReceipt })).status, 200);
-  let snapshot = generation.body;
-  while (!snapshot.done) snapshot = (await call('/api/generate/status', { jobToken, version: snapshot.version, have: [0] })).body;
-  assert.equal(snapshot.variants[1].imageBase64, 'YWJj');
-  assert.equal((await call('/api/photos', { ...image, saveReceipt })).status, 200);
-  assert.equal((await call('/api/photos', { ...image, saveReceipt })).status, 403);
-});
-
-test('save receipts reserve in flight, restore failures and enforce expiry', { timeout: 10000 }, async (t) => {
+test('save receipts reserve in flight, restore failures and enforce expiry', { timeout: 30000 }, async (t) => {
   const script = `
     const originalNow = Date.now;
     let clockOffset = 0;
@@ -606,9 +571,6 @@ test('variant save reuses each photo URL and QR after switching', async (t) => {
     console,
     variants,
     photoFraming: require('../public/framing'),
-    cameraSelect: require('../public/camera-select'),
-    faceCrop: require('../public/face-crop'),
-    navigator: {},
     Image: class { set src(value) { this.onerror(); } },
     getComputedStyle: () => ({ marginBottom: '0' }),
     setTimeout: () => 1,
@@ -790,103 +752,4 @@ test('frame mapping uses the provided index-one asset and retains legacy fallbac
   await fs.access(path.join(root, 'public/photo-frame-1.png'));
   assert.ok(app.includes('/photo-frame-${sessionAssetIndex}.png'));
   assert.ok(app.includes('/${index}-photo-frame.png'));
-});
-
-test('shared kiosk settings are PIN-protected, per session and pushed live', async (t) => {
-  const { dir, call } = await startCreditsApi(t, "require('./server/index');");
-  // version 0 = nothing stored yet (kiosks keep their local settings).
-  const defaults = { identityCheck: 'balanced', imageSize: '2K', mirror: true, danceGif: true, danceCountdown: 3, photoCountdown: 3, muted: false, version: 0 };
-  assert.deepEqual((await call('/api/kiosk-settings')).body.settings, defaults);
-  assert.deepEqual((await call('/api/kiosk-config')).body.settings, defaults);
-  const endpoint = '/api/operator/settings';
-  assert.equal((await call(endpoint, { pin: 'wrong', settings: { mirror: false } })).status, 401);
-  assert.equal((await call(endpoint, { pin: '2026', settings: { mirror: false } }, 'invalid')).status, 401);
-  assert.equal((await call(endpoint, { pin: '2026', settings: { colour: 'red' } })).status, 400);
-  assert.equal((await call(endpoint, { pin: '2026', settings: { mirror: 'no' } })).status, 400);
-  assert.equal((await call(endpoint, { pin: '2026', settings: { danceCountdown: 4 } })).status, 400);
-  assert.equal((await call(endpoint, { pin: '2026', settings: { photoCountdown: 0 } })).status, 400);
-  // The camera is per kiosk, never shared.
-  assert.equal((await call(endpoint, { pin: '2026', settings: { camera: { label: 'USB Capture' } } })).status, 400);
-
-  // A second kiosk of the same session hears about the change straight away.
-  const pushed = [];
-  const ws = new WebSocket(call.base.replace('http', 'ws') + '/ws');
-  t.after(() => ws.close());
-  await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
-  const subscribed = new Promise((resolve) => {
-    ws.onmessage = (event) => {
-      const message = JSON.parse(event.data);
-      if (message.type === 'subscribed') resolve();
-      else pushed.push(message);
-    };
-  });
-  ws.send(JSON.stringify({ type: 'subscribe', sessionCode: 'demo' }));
-  await subscribed;
-
-  const update = { mirror: false, danceGif: false, danceCountdown: 10, photoCountdown: 5, identityCheck: 'strict' };
-  const expected = { ...defaults, ...update, version: 1 };
-  assert.deepEqual(await call(endpoint, { pin: '2026', settings: update }), { status: 200, body: { settings: expected } });
-  for (let i = 0; i < 50 && !pushed.length; i += 1) await new Promise((resolve) => setTimeout(resolve, 20));
-  assert.deepEqual(pushed, [{ type: 'settings', settings: expected }]);
-  assert.deepEqual((await call('/api/kiosk-settings')).body.settings, expected);
-  assert.deepEqual((await call('/api/kiosk-settings', null, 'other')).body.settings, defaults);
-  assert.equal((await fs.readdir(path.join(dir, 'settings'))).length, 1);
-  // Partial updates keep the rest.
-  const reset = await call(endpoint, { pin: '2026', settings: { imageSize: '1K' } });
-  assert.deepEqual(reset.body.settings, { ...expected, imageSize: '1K', version: 2 });
-
-  // Failed PIN attempts share one budget across all operator endpoints
-  // (7 failures above + 3 here), so this endpoint doesn't add guesses.
-  for (let i = 0; i < 3; i += 1) assert.equal((await call('/api/operator/verify', { pin: 'wrong' })).status, 401);
-  assert.equal((await call(endpoint, { pin: '2026', settings: { muted: true } })).status, 429);
-});
-
-test('the dance GIF gets its own save allowance and must be a real GIF', async (t) => {
-  const script = `const p = require.resolve('./server/gemini'); require.cache[p] = { id:p, filename:p, loaded:true, exports:{ generateImage:async () => ({ imageBase64:'YWJj', mimeType:'image/png' }), verifyIdentity:async () => 9, isConfigured:async () => true } }; require('./server/index');`;
-  const { call } = await startCreditsApi(t, script);
-  const image = { imageBase64: 'YWJj', mimeType: 'image/png' };
-  const gif = { imageBase64: 'R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==', mimeType: 'image/gif' };
-  // GIFs are never sent to the model.
-  assert.equal((await call('/api/operator/credits', { pin: '2026', remaining: 2 })).status, 200);
-  assert.equal((await call('/api/generate', { ...gif, prompt: 'blue sky' })).status, 400);
-
-  const withDance = await call('/api/generate', { ...image, prompt: 'blue sky', identityCheck: 'off', danceGif: true });
-  assert.equal(withDance.status, 200);
-  const { saveReceipt } = withDance.body;
-  assert.equal((await call('/api/photos', { imageBase64: 'YWJj', mimeType: 'image/gif', saveReceipt })).status, 400);
-  const savedGif = await call('/api/photos', { ...gif, saveReceipt });
-  assert.equal(savedGif.status, 200);
-  const response = await fetch(`${savedGif.body.url}/image`);
-  assert.equal(response.headers.get('content-type'), 'image/gif');
-  assert.deepEqual(Buffer.from(await response.arrayBuffer()), Buffer.from(gif.imageBase64, 'base64'));
-  assert.equal((await call('/api/photos', { ...gif, saveReceipt })).status, 403);
-  // The GIF did not use up the photo saves.
-  assert.equal((await call('/api/photos', { ...image, saveReceipt })).status, 200);
-
-  const withoutDance = await call('/api/generate', { ...image, prompt: 'blue sky', identityCheck: 'off' });
-  assert.equal(withoutDance.status, 200);
-  assert.equal((await call('/api/photos', { ...gif, saveReceipt: withoutDance.body.saveReceipt })).status, 403);
-});
-
-test('the wall holds a just-saved photo until that kiosk releases it', async (t) => {
-  const script = `const p = require.resolve('./server/gemini'); require.cache[p] = { id:p, filename:p, loaded:true, exports:{ generateImage:async () => ({ imageBase64:'YWJj', mimeType:'image/png' }), verifyIdentity:async () => 9, isConfigured:async () => true } }; require('./server/index');`;
-  const { call } = await startCreditsApi(t, script);
-  const image = { imageBase64: 'YWJj', mimeType: 'image/png' };
-  const spotlight = async () => (await call('/api/photos')).body.spotlight;
-  assert.equal((await call('/api/operator/credits', { pin: '2026', remaining: 2 })).status, 200);
-  assert.equal(await spotlight(), null);
-
-  const first = await call('/api/generate', { ...image, prompt: 'blue sky', identityCheck: 'off' });
-  const saved = await call('/api/photos', { ...image, saveReceipt: first.body.saveReceipt });
-  assert.equal(saved.status, 200);
-  assert.equal(await spotlight(), saved.body.id);
-
-  // Another kiosk's release (different ids) leaves it on the wall.
-  const other = await call('/api/wall/release', { ids: ['00000000-0000-4000-8000-000000000000'] });
-  assert.deepEqual([other.status, other.body.released], [200, false]);
-  assert.equal(await spotlight(), saved.body.id);
-
-  const mine = await call('/api/wall/release', { ids: [saved.body.id] });
-  assert.deepEqual([mine.status, mine.body.released], [200, true]);
-  assert.equal(await spotlight(), null);
 });

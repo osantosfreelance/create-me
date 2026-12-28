@@ -12,11 +12,11 @@ their photo — which they can save on the spot.
   generation requires internet access. It can also be hosted on
   [Google Cloud Run](#deploying-to-google-cloud-run) or an
   [AWS Lightsail](#deploying-to-aws-lightsail) instance.
-- **Privacy:** prompts and image bytes are not logged. Images are sent to the
-  configured AI provider, and generation results are temporarily held in server
-  memory so the kiosk can retrieve them. The opt-in **Save** button (see below)
-  writes a photo to durable storage so an operator can retrieve it later via a
-  QR code. The kiosk also
+- **Privacy:** no prompts and no image bytes are ever logged, and photos pass
+  through memory for the duration of a request / browser tab only, cleared on
+  "Cancel" or after 90 seconds of inactivity. The one exception is the
+  opt-in **Save** button (see below): a saved photo *is* written to durable
+  storage so an operator can retrieve it later via a QR code. The kiosk also
   remembers the **session code** in the browser's `localStorage` so attendees
   never see the login screen (see [Kiosk mode](#kiosk-mode)).
 
@@ -70,27 +70,18 @@ touch laptop:
   opted into those by tapping Save, but you can set
   `"attractShowsRecentPhotos": false` in `config/kiosk.json` to show only
   samples. The camera is switched off while this screen shows.
-- **Capture countdown.** Take Photo runs a countdown with beeps (3, 5 or
-  10 s, operator setting, default 3),
+- **Capture countdown.** Take Photo runs a 3-2-1 countdown with beeps,
   followed by a flash and a shutter sound. The sounds are synthesised with
   WebAudio, so there are no audio files. They can be muted from the operator
   menu.
 - **Style presets.** One-tap style chips on the prompt screen. They combine
   with optional free text, which is appended as `<preset prompt>. <text>`.
   The server looks presets up **by id**, so the preset text can't be spoofed,
-  and the combined prompt still goes through the guardrails. The photo shrinks
-  to fit so the chips and Continue are visible without scrolling (on a
-  landscape iPad the photo sits left of the choices).
-- **Photo "transforming" while it loads.** The AI can't stream partial images,
-  so the loading screen shows the attendee's own framed photo with an animated
-  effect (slow colour shift, light sweep, sparkles) and status lines that move
-  on every few seconds ("Reading your features…", "Creating your Superhero
-  look…"). The dance question replaces it when the dance GIF is on.
+  and the combined prompt still goes through the guardrails.
 - **Two variants.** Every generation produces **two** images in parallel. The
   attendee picks one on the result screen, and an animated before/after wipe
-  (plus a draggable slider) compares it with the original photo. The first
-  finished variant is shown right away and the second appears when ready. If
-  one variant fails, the other is still shown.
+  (plus a draggable slider) compares it with the original photo. If one
+  variant fails, the other is still shown.
 - **"Still there?"** 15 seconds before the 90-second idle reset, a countdown
   dialog appears. Any tap dismisses it. The reset never fires while a
   generation is in flight.
@@ -100,19 +91,7 @@ touch laptop:
   attract screen requests fullscreen where the browser allows it.
 - **Operator menu.** Tap the **top-left corner 5 times within 3 seconds** to
   open a PIN pad. The correct PIN opens a menu with **Change session**,
-   **Remaining generations**, **Camera**, **Mirror camera on/off**, **Face identity check**
-   (off / lenient / balanced / strict — adds cost; the grade appears a few seconds after the photo),
-   **Photo quality** (2K ~20s / 1K ~15s), **Dance GIF on/off**,
-   **Enter/Exit fullscreen**, and **Sound on/off**.
-   Mirror, identity check, photo quality, photo countdown, dance GIF
-   (on/off and countdown) and sound are **shared by every kiosk using the same session code**: they are
-   stored on the server, loaded whenever the kiosk starts, wakes from the
-   attract screen or opens the menu, and pushed live to the other kiosks over
-   the WebSocket. If the server can't be reached, the change applies to that
-   kiosk only. Until an operator saves a setting for a session, each kiosk
-   keeps its own; the first save shares that kiosk's whole setup.
-   The **camera** is the exception: it is saved on each kiosk only, since
-   every iPad has its own cameras (e.g. one with a USB capture card).
+   **Remaining generations**, **Enter/Exit fullscreen**, and **Sound on/off**.
    The PIN comes from the `OPERATOR_PIN` environment variable (digits, up to 12) and is
   checked server-side, with rate limiting. **If `OPERATOR_PIN` is not set, the
   menu is disabled.** To change sessions you then have to clear the site data
@@ -121,43 +100,7 @@ touch laptop:
    shown, whether or not the photo is saved. Generate uses that single count
    for both variants; at zero, the kiosk blocks new photos until an operator
    increases the count.
-- **Camera choice.** The operator menu's **Camera** dropdown lists **Auto
-  (front camera)** plus every camera the device reports — e.g. an iPad's
-  front and back cameras and a USB HDMI capture card (a DSLR/mirrorless via
-  HDMI). The choice is shared with the session's other kiosks by camera name
-  (device ids differ per iPad) and the list refreshes when a camera is plugged in or out. If the chosen
-  camera is missing, the kiosk uses the front camera and switches back when it
-  reappears. USB cameras in Safari need iPadOS 17+; on the camera, enable a
-  clean HDMI output so on-screen info does not end up in photos.
-- **Dance GIF while waiting (operator setting, default on).** While the AI
-  generates, the loading screen switches to a clearly labelled **bonus dance
-  video** ("Your photo is taken", "Bonus: DANCE VIDEO", "not another photo"),
-  so nobody thinks the kiosk went back to the photo camera. It first asks
-  "Want to record a short boomerang dance video while you wait?": **No
-  thanks** switches to the loading screen (their photo transforming); **Yes** starts the dance.
-  If the photos are ready before anyone answers, the question stays up for 5
-  more seconds ("Your photo is ready! Showing it in N…"), then the photos show
-  without a GIF. After a Yes, even a late one, the photos wait until the video
-  is finished. If the generation fails, the dance still finishes and its GIF
-  is kept: the error screen says so, and the retry with the same photo (Back
-  to Edit) offers it with the new photos without asking to dance again.
-  **Start over** with a dance GIF on screen asks "Keep your dance video for
-  your next photo?" (**Keep my dance video** / **Start fresh** / Cancel). If
-  kept, the next turn does not ask to dance: the loading screen plays the kept
-  dance video with "Your dance video is kept — your new photos are being
-  processed…", and the GIF is offered (and saveable) with the new photos. An
-  idle reset to the slideshow always forgets it. A "5-second dance
-  video starts in N" countdown (3, 5 or 10 s, operator setting) is followed by a
-  5-second recording (10 fps, 480 px) with a red pulsing border, a
-  "REC · DANCE VIDEO" badge, a progress bar and a large "N seconds left"
-  timer. When it ends, a full-frame "DONE! You can stop dancing" (with a
-  double beep) shows for about a second. The clip is encoded on the
-  iPad into an Instagram-style boomerang GIF: played 2.5x faster, ~2 s forward
-  then ~2 s backward, looping. It is offered as a third option next to the AI
-  photos, saves like a photo (one GIF per generation, checked server-side to
-  be a real GIF under 9 MB) and shows in the portal and wall mode. It is
-  skipped when no prompt is used; turning it off removes the countdown and
-  recording before the result.
+
 - **iPad / iPhone.** Safari does not allow web pages to go fullscreen. Use
   **Guided Access** (Settings → Accessibility → Guided Access) to lock the
   device to the browser.
@@ -243,16 +186,7 @@ it downloads the file. The raw image is at `/<uuid>/image`
   `/portal.html?wall=1`, which starts wall mode after login.
   - Each visible photo is shown with a large QR code for about 8 seconds,
     newest first.
-  - A newly saved photo interrupts the rotation with a "Just in!" badge and
-    stays on screen while the attendee is still on the kiosk's result screen.
-    When that kiosk moves on (Start over, Retake, Change style, idle reset),
-    the wall goes back to the rotation once the photo has been up for at
-    least 8 seconds. The server stops holding it after 2 minutes anyway, for
-    example if the kiosk tab was closed. A newer save from another kiosk takes
-    over the wall straight away.
-  - API: `POST /api/wall/release` with `{"ids": [...]}` (the kiosk's saved
-    photo ids). It only releases the held photo if it is one of those ids.
-    `GET /api/photos` also returns the held photo id as `spotlight`.
+  - A newly saved photo interrupts the rotation with a "Just in!" badge.
   - Press **Esc**, or use the faded × in the top-right corner, to exit.
 
 Because WebSocket subscribers are tracked in-process, the service must run as
@@ -283,12 +217,7 @@ session's photo scale (0.3–1.2) and vertical offset (−0.5–0.5). Settings a
 stored on the server under `DATA_DIR/framing`, separately for each session
 code, and loaded when a kiosk opens that session. **Reset framing** restores
 the configured default. The preview and export both increase scale or limit
-offset as needed to cover the PNG's transparent opening. While the menu is open
-the preview shows the live view of the camera selected in the **Camera**
-dropdown, cropped and mirrored exactly like the photo will be (it falls back
-to the configured sample, or a pattern, when no camera is available). The line
-under it names the camera that is actually live, so a chosen camera that could
-not be opened (and fell back) is obvious.
+offset as needed to cover the PNG's transparent opening.
 
 Set the default per asset index with `photoZoom` in `config/kiosk.json`:
 `scale` is relative to the frame, and `marginTop` shifts the photo vertically
@@ -492,7 +421,7 @@ instance destroys its saved photos.
 
 0. **Attract** — the idle home screen (sample/recent photos + "Tap to start").
    Tapping it starts the camera, requests fullscreen and unlocks sound.
-1. **Camera** — live webcam preview. "Take Photo" runs a countdown (3 s by default),
+1. **Camera** — live webcam preview. "Take Photo" runs a 3-2-1 countdown,
    then flash + shutter, and captures a frame.
 2. **Prompt** — shows the captured photo with optional style preset chips and
    a text box to describe the desired look; "Retake" goes back. The primary
@@ -502,25 +431,17 @@ instance destroys its saved photos.
 3. **Loading** — backend calls the configured image provider server-side,
    generating two variants in parallel. Credentials never reach the browser.
 4. **Result** — a before/after wipe reveals the AI version; the attendee picks
-   one of the two variants and can drag across the photo to compare. "Change style"
-   returns to the prompt to tweak and regenerate, "Start over" clears everything
-   and goes straight to the camera for the next person (the attract slideshow
-   only comes back after inactivity) and "Save" persists the chosen variant and shows a QR code.
-   Attendees often only look at the first photo: the save dialog and the
-   "Still there?" warning mention any unopened photo / dance GIF ("See my
-   other photos"), and after 10 seconds without opening them a pulsing "You
-   also have 1 more photo and your dance GIF" banner appears and the unseen
-   thumbnails bounce until tapped.
+   one of the two variants and can drag across the photo to compare. "Back"
+   returns to the prompt to tweak and regenerate, "Cancel" starts over and
+   "Save" persists the chosen variant and shows a QR code.
 5. After 75 seconds of inactivity a "Still there?" countdown appears; at 90
    seconds the kiosk clears everything and returns to the attract screen.
 
 ### Mirroring
 
-The live camera preview is mirrored by default, because a selfie view that
-moves the opposite way to the subject is disorienting. Operators can turn this
-off per device with **Mirror camera** in the operator menu (e.g. for a camera
-whose image is already mirrored). The preview's mirror is **baked into the
-capture** in `captureFrame()`, so the captured image is the single source of
+The live camera preview is mirrored, because a selfie view that moves the
+opposite way to the subject is disorienting. That mirror is **baked into the
+capture** in `takePhoto()`, so the mirrored image is the single source of
 truth from that point on: it is what Gemini receives, what gets composed with
 the photo frame, what is saved, and what the operator portal shows. The still
 images (`#captured-photo`, `#result-photo`) therefore must **not** carry a
@@ -600,22 +521,14 @@ something the model guarantees on its own. Several things work together in
 - **Capture resolution matters more than it looks.** The square centre crop
   discards everything outside `min(width, height)`, so the camera is asked for
   1920x1440. The less facial detail the model receives, the more it invents.
-- **Minimal thinking** (`thinkingConfig: { thinkingLevel: "MINIMAL" }`) is the
-  main latency lever — the default thinking budget was responsible for ~18s
-  generations (~28s at 2K), and these edits need no deep reasoning.
-  `imageConfig` pins a square output so the result matches the square frame
-  without being cropped into. Its size is an operator setting (**Photo
-  quality**): **2K** (default, ~20s) gives the face enough pixels to keep fine
-  identity detail; **1K** (~15s) is faster. `IMAGE_SIZE=1K|2K` sets the
-  server default for kiosks that don't send one.
-- **Progressive results.** `/api/generate` answers as soon as the **first**
-  variant is ready, so the attendee waits for the fastest generation rather
-  than the slowest. The other variant (shown as a spinner thumbnail) and the
-  identity verdicts are long-polled from `/api/generate/status`. The jobs live
-  in memory, which is fine because the service runs as one instance.
-- **Self-healing config.** `thinkingConfig`/`imageConfig` are newer fields that
+- **`thinkingLevel: "minimal"`** is the main latency lever — the default
+  thinking budget was responsible for ~18s generations, and these edits need
+  no deep reasoning. `imageConfig` pins a square 1K output so the result
+  matches the square frame without being cropped into (and avoids slower,
+  costlier 2K/4K).
+- **Self-healing config.** `thinkingLevel`/`imageConfig` are newer fields that
   some model/API-version combinations reject outright with a 400
-  (`Unknown name "thinking_config" at 'generation_config'`). When that happens
+  (`Unknown name "thinkingLevel" at 'generation_config'`). When that happens
   the request is retried with **only the rejected field removed** — so an
   unsupported latency hint doesn't also cost the supported aspect-ratio
   pinning — and the rejection is remembered per model+location, so only the
@@ -623,24 +536,10 @@ something the model guarantees on its own. Several things work together in
   `vertex:dropping-unsupported-config` in the logs. A 400 that isn't about
   these optional fields is never retried.
 
-- **Face identity check (operator setting, default "balanced").** Right after
-  the photo is taken the kiosk asks a small model (`gemini-3-flash-preview`,
-  override with `VERTEX_CHECK_MODEL` / `GEMINI_CHECK_MODEL`) where the face is
-  and crops a close-up, which is sent with the photo as an identity reference.
-  Every generated variant is then graded 0–10 for "same person" (permanent
-  facial structure only — hair, makeup, outfit and art style are ignored).
-  Grading runs **after** the photo is shown: a "Checking it still looks like
-  you…" bar appears under it, and every variant stays visible — one below the
-  threshold (lenient 5 / balanced 6 / strict 7) gets a warning badge and a
-  notice suggesting another option or "Change style". A grading error never
-  flags a photo. This adds ~3 extra model calls per photo (cost), but no extra
-  waiting before the photo appears, and can be turned off in the operator menu.
-- **Same framing.** The model is told to keep each person at the same size and
-  position — zooming out shrinks the face and loses likeness; fitting the
-  photo into the frame is done afterwards by the operator framing setting.
-- **Same expression.** The model is told to keep each person's exact facial
-  expression (a smile stays the same smile, a neutral face stays neutral);
-  the likeness grade treats a changed expression as a mismatch.
+  > As of writing, Vertex's `v1` endpoint rejects `thinkingLevel` but accepts
+  > `imageConfig`, so generations run with the square-1K pinning and the
+  > default thinking budget. If a future API version accepts it, the latency
+  > improvement applies automatically with no code change.
 
 If faces still drift after this, the remaining options are **Nano Banana Pro**
 (higher fidelity, slower/pricier) or compositing the original face region back
@@ -669,14 +568,8 @@ bypassed by tampering with the browser):
   knights, masks, goggles…) are drawn with the helmet open/removed, visor up
   or mask pulled off. Prompts that mention such costumes get an extra
   reminder next to the photo (`analyzePrompt()` → `buildFaceReminder()`).
-- **Always photorealistic:** the result is always a real-looking photo. Art
-  styles and genres (anime, comic, cartoon, painting, superhero…) are applied
-  like a live-action cosplay shoot — hair, costume, makeup, props, auras and
-  background — never by redrawing the photo as an illustration. Named
-  characters (Iron Man, Black Widow…) become original costumes inspired by
-  them. If the model still refuses because the result looks like copyrighted
-  content, the variant is retried once with a stricter "original costume"
-  note; a second refusal shows a "describe the costume instead" hint.
+  Only illustrated styles (cartoon, anime, comic, painting…) may redraw the
+  face, and it must stay a recognisable likeness.
 - **Image validation:** only `image/jpeg`, `image/png`, `image/webp` are
   accepted; base64 is checked for validity and capped at 10MB decoded.
 - **Structural separation from the model:** the user's prompt is sent to
@@ -693,7 +586,7 @@ bypassed by tampering with the browser):
   changes are allowed, but must be layered on top of the same underlying
   face and body rather than a regenerated/different-looking one. This is a
   model-level instruction, not a hard guarantee — image models can still
-  drift on an individual generation, so "Change style" (return to the prompt and
+  drift on an individual generation, so "Back" (return to the prompt and
   regenerate) is offered in the UI.
 - **Rate limiting:** `/api/generate` and `/api/credits/reserve` share a
   per-IP cap (6/min), limiting paid API calls and generation-credit abuse; a
@@ -745,36 +638,6 @@ raises the bar significantly for casual abuse and keeps API costs bounded.
   at `/data`; on Cloud Run make sure the bucket volume mount and
   `--execution-environment=gen2` are present.
 
-## Regression tests
-
-```powershell
-npm install        # once: also installs the e2e browser driver (puppeteer-core)
-npm test           # unit tests (node --test)
-npm run test:e2e   # end-to-end kiosk scenarios in a headless browser
-```
-
-`npm run test:e2e` (`e2e/run.js`) boots the real server for each scenario with
-the AI replaced by a fast fake (`e2e/mock-server.js`, no cloud credentials and
-no cost), drives the kiosk in a headless Edge/Chrome with a fake camera and
-checks the operator menu (camera, mirror and live framing preview, identity
-check, photo quality), settings shared live between two kiosks, the dance GIF
-(countdown, recording, GIF option, saving, portal/wall), progressive results with the background likeness grade
-and warnings, saving (the Save button's spinner, and a photo that arrives
-after another was saved), the portal and wall mode (including holding a just-saved photo until
-the kiosk starts over), the prompt screen fitting iPad Safari without
-scrolling, the loading "transforming" effect, the "other photos" nudge,
-keeping the dance video on Start over, "Change style" / "Start over" and the error
-screen. Scenarios live in `e2e/scenarios.js`; add one there for every new
-feature. Options: `-- --only <name>` to run matching scenarios, `-- --headed`
-to watch. Set `E2E_BROWSER` to a Chrome/Edge executable if none is found;
-screenshots go to `e2e/output/`.
-
-After a Cloud Run deploy, smoke-test the live service (read-only; add
-`-Proxy http://proxy:8080` behind a corporate proxy):
-
-```powershell
-pwsh ./scripts/gcp.ps1 -Action verify -ProjectId YOUR_PROJECT_ID
-```
 ## Project structure
 
 ```
@@ -784,20 +647,15 @@ server/
   index.js        - Express app: static file serving + API endpoints
   gemini.js       - Gemini Nano Banana 2.1 REST API client
   guardrails.js   - prompt/image validation and abuse-prevention rules
-  identity.js     - face identity check levels and verdicts
-  variant-jobs.js - in-memory state for progressive results (/api/generate/status)
   storage.js      - durable file-backed store for saved photos (DATA_DIR),
                     incl. hide/delete moderation
-  realtime.js     - WebSocket fan-out that pushes photo and settings changes
+  realtime.js     - WebSocket fan-out that pushes photo changes to the portal
   kiosk-config.js - loads and validates config/kiosk.json
-  kiosk-settings.js - shared operator settings per session code (DATA_DIR)
 public/
   index.html  - kiosk UI markup (attract / camera / prompt / loading / result / error screens)
   style.css   - kiosk styling
   app.js      - attract loop, countdown capture, presets, variants and
                 before/after compare, save, idle reset, operator menu
-  camera-select.js - camera list / saved-choice matching for the operator menu
-  gif-encoder.js - in-browser GIF encoder for the boomerang dance GIF
   kiosk.js    - kiosk hardening: no context menu/selection, cursor auto-hide,
                 wake lock, fullscreen helpers
   no-zoom.js  - locks both pages at 100% zoom (pinch / double-tap / ctrl-wheel)
@@ -806,16 +664,11 @@ public/
   portal.css  - operator portal styling
   portal.js   - operator portal: gallery, QR codes, live updates (WebSocket
                 with automatic polling fallback), moderation, wall mode
-e2e/
-  run.js        - end-to-end regression runner (npm run test:e2e)
-  scenarios.js  - kiosk scenarios checked by run.js
-  mock-server.js - real server with a fake AI, used by run.js
-  fixtures.js   - generated placeholder images for the fake AI
 deploy/lightsail/
   docker-compose.yml - Lightsail stack: app + Caddy (automatic HTTPS)
   Caddyfile          - Caddy reverse-proxy config
 scripts/
-  gcp.ps1     - Google Cloud Run deploy / verify / backup / restore / reset / teardown
+  gcp.ps1     - Google Cloud Run deploy / backup / restore / reset / teardown
   aws.ps1     - AWS Lightsail deploy / backup / restore / reset / teardown
 Dockerfile
 docker-compose.yml
