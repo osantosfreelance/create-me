@@ -749,6 +749,12 @@ textarea:focus { border-color: var(--accent); }
   text-align: center;
 }
 
+.app-footer a {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
 .modal-overlay {
   position: fixed;
   inset: 0;
