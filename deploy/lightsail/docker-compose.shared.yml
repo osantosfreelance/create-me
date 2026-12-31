@@ -12,4 +12,4 @@ services:
 networks:
   shared:
     external: true
-    name: create-me-shared
+    name: osantosfreelance-shared

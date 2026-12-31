@@ -549,7 +549,7 @@ env_installed=1
 compose_args=(--env-file "$root/app.env" -f "$root/app/deploy/lightsail/docker-compose.yml")
 if [ "$shared" -eq 1 ]; then
   compose_args+=(-f "$root/app/deploy/lightsail/docker-compose.shared.yml")
-  docker network inspect create-me-shared >/dev/null 2>&1 || docker network create create-me-shared >/dev/null 2>&1 || docker network inspect create-me-shared >/dev/null
+  docker network inspect osantosfreelance-shared >/dev/null 2>&1 || docker network create osantosfreelance-shared >/dev/null 2>&1 || docker network inspect osantosfreelance-shared >/dev/null
 fi
 docker compose "${compose_args[@]}" build app
 if [ "$shared" -eq 0 ] && { [ -e "$marker" ] || [ -L "$marker" ]; }; then
