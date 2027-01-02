@@ -1,0 +1,4 @@
+handle_path /create-me* {
+  reverse_proxy create-me-app:3000
+}
+
